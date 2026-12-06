@@ -17,6 +17,8 @@ public:
     return "root or CAP_NET_ADMIN (LE scan)";
   }
   bool needs_target() const override { return false; }
+  bool needs_raw_hci() const override { return true; }
+  bool scans_radio() const override { return true; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     ModuleResult r;
@@ -30,6 +32,8 @@ public:
 
     if (devices.empty()) {
       r.summary = "LE scan on " + ctx.iface + " returned no advertisers";
+      r.conclude(Verdict::Inconclusive,
+                 "no advertiser seen; BLE support and range unconfirmed");
       if (!err.empty())
         r.add(err);
       r.advise("Check that the adapter supports BLE and is powered on");
@@ -43,6 +47,8 @@ public:
     r.success = true;
     r.summary = "Observed " + std::to_string(devices.size()) +
                 " BLE advertiser(s) on " + ctx.iface;
+    r.conclude(Verdict::NotApplicable,
+               "inventory only: no vulnerability test is performed");
 
     for (const auto &d : devices) {
       const std::string vendor = blueboy::oui::vendor_for(d.address);

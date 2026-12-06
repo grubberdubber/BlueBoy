@@ -22,6 +22,7 @@ public:
     return "read access to /var/lib/bluetooth (root for local bonds)";
   }
   bool needs_target() const override { return false; }
+  bool uses_adapter() const override { return false; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     ModuleResult r;
@@ -35,6 +36,9 @@ public:
 
     if (!err.empty()) {
       r.summary = "Bond store unavailable: " + store;
+      r.conclude(Verdict::Inconclusive,
+                 "the bond store is unreadable, so stored keys cannot be "
+                 "audited");
       r.add(err);
       r.advise("Run as root to inventory local bonds; a bond store you cannot "
                "read is either empty or a permissions finding on its own");
@@ -44,6 +48,8 @@ public:
     if (bonds.empty()) {
       r.success = true;
       r.summary = "No bonded device recorded in " + store;
+      r.conclude(Verdict::NotVulnerable,
+                 "the bond store is empty: there is no stored key to reuse");
       r.advise("Keep it that way outside pairing windows: an empty bond store "
                "leaves nothing to impersonate");
       return r;
@@ -79,6 +85,13 @@ public:
                 std::to_string(legacy) + " legacy, " +
                 std::to_string(stale) + " stale (" + std::to_string(stale_days) +
                 " d), " + std::to_string(le_only) + " LE-only";
+
+    r.conclude(legacy == 0 && stale == 0 ? Verdict::NotVulnerable
+                                         : Verdict::Vulnerable,
+               legacy == 0 && stale == 0
+                   ? "all bonds use current key types and are in use"
+                   : std::to_string(legacy) + " legacy key(s) and " +
+                         std::to_string(stale) + " stale bond(s) in the store");
 
     if (legacy > 0)
       r.advise("Re-pair devices still holding a legacy PIN key: those keys come "

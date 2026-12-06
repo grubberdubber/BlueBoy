@@ -20,6 +20,7 @@
 #include <poll.h>
 #include <csignal>
 #include <cstdlib>
+#include <sstream>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <thread>
@@ -27,17 +28,37 @@
 
 namespace blueboy::bt {
 
-int l2cap_probe(const std::string &addr, int psm, int timeout_ms) {
-  if (psm < 1 || psm > 0xffff)
-    return -1;
+ProbeOutcome l2cap_probe(const std::string &addr, int psm, int timeout_ms) {
+  ProbeOutcome out;
+  if (psm < 1 || psm > 0xffff) {
+    out.error = "invalid PSM";
+    return out;
+  }
 
   bdaddr_t ba;
-  if (str2ba(addr.c_str(), &ba) < 0)
-    return -1;
+  if (str2ba(addr.c_str(), &ba) < 0) {
+    out.error = "invalid BD_ADDR";
+    return out;
+  }
 
-  int sk = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_L2CAP);
-  if (sk < 0)
-    return -1;
+  // SEQPACKET, not RAW: a raw L2CAP socket needs CAP_NET_RAW, and demanding
+  // the capability just to open a channel made PSM discovery report "nothing
+  // answered" on hosts that were only missing the capability.
+  int sk = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_CLOEXEC, BTPROTO_L2CAP);
+  if (sk < 0) {
+    out.error = socket_error_text(errno, "l2cap socket");
+    return out;
+  }
+
+  const auto started = std::chrono::steady_clock::now();
+  const auto elapsed_ms = [&started] {
+    return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
+               std::chrono::steady_clock::now() - started)
+        .count();
+  };
+
+  const int wait =
+      timeout_ms < 100 ? 100 : (timeout_ms > 5000 ? 5000 : timeout_ms);
 
   const int flags = fcntl(sk, F_GETFL, 0);
   fcntl(sk, F_SETFL, flags | O_NONBLOCK);
@@ -49,28 +70,38 @@ int l2cap_probe(const std::string &addr, int psm, int timeout_ms) {
 
   int rc = connect(sk, reinterpret_cast<sockaddr *>(&la), sizeof(la));
   if (rc < 0 && errno != EINPROGRESS) {
+    out.error = socket_error_text(errno, "l2cap connect");
     ::close(sk);
-    return -1;
+    return out;
   }
 
   if (rc < 0) {
-    const int wait = timeout_ms < 100 ? 100 : (timeout_ms > 5000 ? 5000 : timeout_ms);
     pollfd pfd{sk, POLLOUT, 0};
-    if (poll(&pfd, 1, wait) <= 0) {
+    int pr = 0;
+    do {
+      pr = poll(&pfd, 1, wait);
+    } while (pr < 0 && errno == EINTR);
+    if (pr <= 0) {
+      out.error = pr == 0 ? "l2cap connect: timed out"
+                          : std::string("l2cap poll: ") + std::strerror(errno);
       ::close(sk);
-      return -1;
+      return out;
     }
     int so_error = 0;
     socklen_t len = sizeof(so_error);
     if (getsockopt(sk, SOL_SOCKET, SO_ERROR, &so_error, &len) < 0 ||
         so_error != 0) {
+      out.error =
+          socket_error_text(so_error ? so_error : errno, "l2cap connect");
       ::close(sk);
-      return -1;
+      return out;
     }
   }
 
+  out.connect_ms = elapsed_ms();
+  out.open = true;
   ::close(sk);
-  return 0;
+  return out;
 }
 
 namespace {
@@ -135,12 +166,26 @@ void collect_class_uuids(const sdp_data_t *data, std::vector<uint16_t> &out) {
 
 /// Walk the protocol descriptor list looking for `uuid16` and return its port
 /// (L2CAP PSM or RFCOMM channel). Returns -1 when absent.
-int proto_port(const sdp_data_t *list, uint16_t uuid16) {
-  for (const sdp_data_t *d = list; d; d = d->next) {
-    if (d->dtd != SDP_SEQ8 && d->dtd != SDP_SEQ16 && d->dtd != SDP_SEQ32)
-      continue;
+///
+/// The attribute value is a sequence of protocol descriptors, and each
+/// descriptor is itself a sequence: (UUID16, port). Missing the extra nesting
+/// is why RFCOMM channels were never detected.
+int proto_port(const sdp_data_t *attr, uint16_t uuid16) {
+  if (!attr)
+    return -1;
 
-    const sdp_data_t *proto = d->val.dataseq;
+  const sdp_data_t *list = attr;
+  if (attr->dtd == SDP_SEQ8 || attr->dtd == SDP_SEQ16 ||
+      attr->dtd == SDP_SEQ32)
+    list = attr->val.dataseq;
+
+  for (const sdp_data_t *d = list; d; d = d->next) {
+    const sdp_data_t *proto = nullptr;
+    if (d->dtd == SDP_SEQ8 || d->dtd == SDP_SEQ16 || d->dtd == SDP_SEQ32)
+      proto = d->val.dataseq;
+    else if (d->dtd == SDP_UUID16)
+      proto = d; // flattened by the stack
+
     if (!proto || proto->dtd != SDP_UUID16)
       continue;
     if (proto->val.uuid.value.uuid16 != uuid16)
@@ -157,8 +202,72 @@ int proto_port(const sdp_data_t *list, uint16_t uuid16) {
   return -1;
 }
 
-std::string record_name(const sdp_record_t *rec) {
-  const sdp_data_t *d = sdp_data_get(rec, SDP_ATTR_SVCNAME_PRIMARY);
+/// Walk the PnP Device ID attribute: VendorIDSource, VendorID, ProductID,
+/// Version, PrimaryRecorder (all uint16).
+void parse_device_id(const sdp_data_t *attr, Service &svc) {
+  if (!attr)
+    return;
+  const sdp_data_t *first = attr;
+  if (attr->dtd == SDP_SEQ8 || attr->dtd == SDP_SEQ16 ||
+      attr->dtd == SDP_SEQ32)
+    first = attr->val.dataseq;
+
+  uint16_t vals[5]{};
+  int n = 0;
+  for (const sdp_data_t *d = first; d && n < 5; d = d->next) {
+    if (d->dtd == SDP_UINT16)
+      vals[n++] = d->val.uint16;
+    else if (d->dtd == SDP_UINT8)
+      vals[n++] = d->val.uint8;
+  }
+  if (n < 4)
+    return;
+
+  svc.has_pnp = true;
+  svc.pnp_vendor_id_source = vals[0];
+  svc.pnp_vendor_id = vals[1];
+  svc.pnp_product_id = vals[2];
+  svc.pnp_version = vals[3];
+}
+
+/// Walk the BluetoothProfileDescriptorList (0x0009): a sequence of
+/// (UUID16, version16) pairs, sometimes flattened by the stack.
+void parse_profile_versions(const sdp_data_t *attr, Service &svc) {
+  if (!attr)
+    return;
+  const sdp_data_t *first = attr;
+  if (attr->dtd == SDP_SEQ8 || attr->dtd == SDP_SEQ16 ||
+      attr->dtd == SDP_SEQ32)
+    first = attr->val.dataseq;
+
+  for (const sdp_data_t *d = first; d; d = d->next) {
+    uint16_t uuid16 = 0;
+    uint16_t version = 0;
+
+    if (d->dtd == SDP_UUID16) {
+      uuid16 = d->val.uuid.value.uuid16;
+      if (d->next && d->next->dtd == SDP_UINT16) {
+        version = d->next->val.uint16;
+        d = d->next;
+      }
+    } else if (d->dtd == SDP_SEQ8 || d->dtd == SDP_SEQ16 ||
+               d->dtd == SDP_SEQ32) {
+      const sdp_data_t *pair = d->val.dataseq;
+      if (!pair || pair->dtd != SDP_UUID16)
+        continue;
+      uuid16 = pair->val.uuid.value.uuid16;
+      if (pair->next && pair->next->dtd == SDP_UINT16)
+        version = pair->next->val.uint16;
+    }
+
+    if (uuid16 != 0)
+      svc.profile_versions.push_back({uuid16, version});
+  }
+}
+
+/// Read a text attribute (0x0001, 0x0002, 0x0100) as a string.
+std::string text_attr(const sdp_record_t *rec, uint16_t attr_id) {
+  const sdp_data_t *d = sdp_data_get(rec, attr_id);
   if (!d || !d->val.str)
     return {};
   switch (d->dtd) {
@@ -169,6 +278,31 @@ std::string record_name(const sdp_record_t *rec) {
   default:
     return {};
   }
+}
+
+std::string record_name(const sdp_record_t *rec) {
+  return text_attr(rec, SDP_ATTR_SVCNAME_PRIMARY);
+}
+
+/// True when the record joins the Public Browse Group (UUID 0x1002), i.e. it is
+/// returned by a plain public service search.
+bool in_public_browse(const sdp_record_t *rec) {
+  const sdp_data_t *list = sdp_data_get(rec, SDP_ATTR_BROWSE_GRP_LIST);
+  if (!list)
+    return false;
+
+  for (const sdp_data_t *d = list; d; d = d->next) {
+    if (d->dtd == SDP_UUID16 && d->val.uuid.value.uuid16 == 0x1002)
+      return true;
+    if ((d->dtd == SDP_SEQ8 || d->dtd == SDP_SEQ16 || d->dtd == SDP_SEQ32) &&
+        d->val.dataseq) {
+      for (const sdp_data_t *inner = d->val.dataseq; inner; inner = inner->next)
+        if (inner->dtd == SDP_UUID16 &&
+            inner->val.uuid.value.uuid16 == 0x1002)
+          return true;
+    }
+  }
+  return false;
 }
 
 // --- HCI helpers -------------------------------------------------------------
@@ -289,19 +423,72 @@ bool is_valid_addr(const std::string &in) {
   return str2ba(in.c_str(), &ba) == 0;
 }
 
+std::string socket_error_text(int err, const char *what) {
+  std::string msg = std::string(what ? what : "socket") + ": " +
+                    std::strerror(err);
+  switch (err) {
+  case EHOSTUNREACH:
+  case EHOSTDOWN:
+  case ENETDOWN:
+    msg += " (adapter down, or no ACL link could be created: local cause)";
+    break;
+  case EPERM:
+  case EACCES:
+    msg += " (needs CAP_NET_RAW/CAP_NET_ADMIN: local cause)";
+    break;
+  case ENODEV:
+  case ENXIO:
+    msg += " (adapter not present: local cause)";
+    break;
+  default:
+    break;
+  }
+  return msg;
+}
+
 int devid_from_iface(const std::string &iface) {
   if (iface.empty())
     return hci_get_route(nullptr);
   return hci_devid(iface.c_str());
 }
 
-bool iface_exists(const std::string &iface) { return devid_from_iface(iface) >= 0; }
+bool iface_exists(const std::string &iface) {
+  if (iface.empty())
+    return devid_from_iface(iface) >= 0;
+
+  // Presence is a kernel fact, readable in sysfs by any user. hci_devid()
+  // instead opens an HCI socket, which needs CAP_NET_RAW: relying on it made
+  // an unprivileged run claim "no adapters present" on a host with two of
+  // them, and sent the operator chasing a re-enumeration that never happened.
+  std::error_code ec;
+  if (std::filesystem::exists("/sys/class/bluetooth/" + iface, ec))
+    return true;
+
+  // Older kernels, or a build without a mounted sysfs: fall back to the
+  // socket query, which still answers for a privileged caller.
+  return devid_from_iface(iface) >= 0;
+}
+
+std::string adapter_inventory() {
+  std::string out;
+  for (int i = 0; i < 16; ++i) {
+    const std::string name = "hci" + std::to_string(i);
+    if (!iface_exists(name))
+      continue;
+    out += (out.empty() ? "" : ", ") + adapter_label(name);
+  }
+  return out.empty() ? std::string("none") : out;
+}
 std::vector<Device> inquiry(const std::string &iface, const InquiryOptions &opt,
                             std::string &err) {
   std::vector<Device> out;
   int devid = devid_from_iface(iface);
   if (devid < 0) {
-    err = "adapter not found: " + iface;
+    std::error_code ec;
+    err = std::filesystem::exists("/sys/class/bluetooth/" + iface, ec)
+              ? "adapter present but HCI is not readable (needs CAP_NET_RAW): " +
+                    iface
+              : "adapter not found: " + iface;
     return out;
   }
 
@@ -367,7 +554,11 @@ std::vector<Device> le_scan(const std::string &iface, const LeScanOptions &opt,
   std::vector<Device> out;
   int devid = devid_from_iface(iface);
   if (devid < 0) {
-    err = "adapter not found: " + iface;
+    std::error_code ec;
+    err = std::filesystem::exists("/sys/class/bluetooth/" + iface, ec)
+              ? "adapter present but HCI is not readable (needs CAP_NET_RAW): " +
+                    iface
+              : "adapter not found: " + iface;
     return out;
   }
 
@@ -698,11 +889,16 @@ int l2cap_connect_cycles(const std::string &addr, uint16_t psm, int cycles) {
 }
 
 bool rfcomm_connect(const std::string &addr, int channel, int timeout_ms,
-                    int &sock) {
+                    int &sock, std::string *err) {
   sock = -1;
+  const auto fail = [err](const std::string &why) {
+    if (err)
+      *err = why;
+    return false;
+  };
   bdaddr_t ba;
   if (str2ba(addr.c_str(), &ba) < 0)
-    return false;
+    return fail("invalid BD_ADDR: " + addr);
 
   const int ch = clamp_int(channel, 1, kMaxRfcommChannel);
   const int timeout = clamp_int(timeout_ms, 500, 60000);
@@ -710,7 +906,7 @@ bool rfcomm_connect(const std::string &addr, int channel, int timeout_ms,
   int sk = socket(AF_BLUETOOTH, SOCK_STREAM | SOCK_CLOEXEC, BTPROTO_RFCOMM);
   if (sk < 0) {
     LOG_DEBUG("rfcomm socket: " << std::strerror(errno));
-    return false;
+    return fail(socket_error_text(errno, "rfcomm socket"));
   }
 
   sockaddr_rc rc{};
@@ -724,8 +920,9 @@ bool rfcomm_connect(const std::string &addr, int channel, int timeout_ms,
   int result = connect(sk, reinterpret_cast<sockaddr *>(&rc), sizeof(rc));
   if (result < 0 && errno != EINPROGRESS) {
     LOG_DEBUG("rfcomm connect ch" << ch << ": " << std::strerror(errno));
+    const std::string why = socket_error_text(errno, "rfcomm connect");
     ::close(sk);
-    return false;
+    return fail(why);
   }
 
   if (result < 0) {
@@ -737,20 +934,25 @@ bool rfcomm_connect(const std::string &addr, int channel, int timeout_ms,
     if (pr <= 0) {
       LOG_DEBUG("rfcomm connect ch" << ch << ": timed out");
       ::close(sk);
-      return false;
+      return fail("rfcomm connect: timed out after " +
+                  std::to_string(timeout) + " ms");
     }
     int soerr = 0;
     socklen_t len = sizeof(soerr);
     if (getsockopt(sk, SOL_SOCKET, SO_ERROR, &soerr, &len) < 0 || soerr != 0) {
       LOG_DEBUG("rfcomm connect ch" << ch << ": "
                                     << std::strerror(soerr ? soerr : errno));
+      const std::string why =
+          socket_error_text(soerr ? soerr : errno, "rfcomm connect");
       ::close(sk);
-      return false;
+      return fail(why);
     }
   }
 
   fcntl(sk, F_SETFL, flags);
   sock = sk;
+  if (err)
+    err->clear();
   return true;
 }
 
@@ -923,6 +1125,72 @@ bool tool_exists(const std::string &tool) {
   return false;
 }
 
+std::string remote_version(const std::string &iface, const std::string &addr,
+                           std::string *err) {
+  const int devid = devid_from_iface(iface);
+  if (devid < 0) {
+    if (err) {
+      std::error_code ec;
+      *err = std::filesystem::exists("/sys/class/bluetooth/" + iface, ec)
+                 ? "adapter present but HCI is not readable (needs "
+                   "CAP_NET_RAW): " +
+                       iface
+                 : "adapter not found: " + iface;
+    }
+    return {};
+  }
+
+  bdaddr_t ba;
+  if (str2ba(addr.c_str(), &ba) < 0) {
+    if (err)
+      *err = "invalid BD_ADDR: " + addr;
+    return {};
+  }
+
+  const int dd = hci_open_dev(devid);
+  if (dd < 0) {
+    if (err)
+      *err = "hci_open_dev: " + std::string(std::strerror(errno));
+    return {};
+  }
+
+  // Read_Remote_Version_Information needs a connection handle, so this opens a
+  // bare ACL link, asks, and drops it. Nothing is paired and no profile is
+  // started. (hcitool has no rversion subcommand: the old tool call here always
+  // failed, which is why every peer reported "LMP unknown".)
+  uint16_t handle = 0;
+  const uint16_t pkt_type = htobs(HCI_DM1 | HCI_DM3 | HCI_DM5 | HCI_DH1 |
+                                  HCI_DH3 | HCI_DH5);
+  if (hci_create_connection(dd, &ba, pkt_type, 0, 0, &handle, 8000) < 0) {
+    if (err)
+      *err = std::string("ACL connection: ") + std::strerror(errno) +
+             (errno == EPERM ? " (needs CAP_NET_ADMIN)" : "");
+    hci_close_dev(dd);
+    return {};
+  }
+
+  std::string out;
+  struct hci_version ver {};
+  const int rc = hci_read_remote_version(dd, handle, &ver, 5000);
+  if (rc == 0) {
+    std::ostringstream os;
+    os << "LMP " << static_cast<int>(ver.lmp_ver) << "." << (ver.lmp_subver >> 8)
+       << "." << (ver.lmp_subver & 0xff) << "  HCI "
+       << static_cast<int>(ver.hci_ver) << "  manufacturer "
+       << bt_compidtostr(ver.manufacturer) << "  revision 0x" << std::hex
+       << ver.hci_rev;
+    out = os.str();
+  } else if (err) {
+    *err = "version query unanswered" + (errno ? std::string(": ") +
+                                                  std::strerror(errno)
+                                            : "");
+  }
+
+  hci_disconnect(dd, handle, HCI_OE_USER_ENDED_CONNECTION, 5000);
+  hci_close_dev(dd);
+  return out;
+}
+
 std::vector<Service> sdp_services(const std::string &addr, std::string &err) {
   std::vector<Service> out;
 
@@ -932,31 +1200,56 @@ std::vector<Service> sdp_services(const std::string &addr, std::string &err) {
     return out;
   }
 
-  bdaddr_t any{};
-  sdp_session_t *session = sdp_connect(&any, &ba, SDP_RETRY_IF_BUSY);
-  if (!session) {
-    err = errtxt("SDP connect");
-    return out;
-  }
-
   uuid_t browse_group{};
   sdp_uuid16_create(&browse_group, PUBLIC_BROWSE_GROUP);
 
-  sdp_list_t *search = sdp_list_append(nullptr, &browse_group);
-  uint32_t attr_range[2] = {0x0000, 0xffff};
-  sdp_list_t *attrs = sdp_list_append(nullptr, attr_range);
+  // A RANGE request carries a single uint32: (first << 16) | last. Passing an
+  // array of two uint32 here asks for 0x0000..0x0000, so peers answer with the
+  // record handles and an empty attribute list - which is how every SDP
+  // enumeration used to come back nameless and classless.
+  uint32_t attr_range = 0x0000ffff;
+
+  sdp_session_t *session = nullptr;
   sdp_list_t *records = nullptr;
+  int rc = -1;
 
-  int rc = sdp_service_search_attr_req(session, search, SDP_ATTR_REQ_RANGE,
-                                       attrs, &records);
-  sdp_list_free(search, nullptr);
-  sdp_list_free(attrs, nullptr);
+  // Two attempts. The first SDP session opened right after another one closes
+  // often fails with EHOSTDOWN (the controller is still tearing down the
+  // previous ACL link) or the peer drops the first browse request outright.
+  // The peer is fine, the timing is not: without the retry, two modules run
+  // back to back randomly disagree about whether the same phone answers SDP.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (attempt > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(600));
 
-  if (rc != 0) {
+    bdaddr_t any{};
+    session = sdp_connect(&any, &ba, SDP_RETRY_IF_BUSY);
+    if (!session) {
+      err = socket_error_text(errno, "SDP connect");
+      continue;
+    }
+
+    sdp_list_t *search = sdp_list_append(nullptr, &browse_group);
+    sdp_list_t *attrs = sdp_list_append(nullptr, &attr_range);
+    rc = sdp_service_search_attr_req(session, search, SDP_ATTR_REQ_RANGE,
+                                     attrs, &records);
+    sdp_list_free(search, nullptr);
+    sdp_list_free(attrs, nullptr);
+
+    if (rc == 0)
+      break;
+
     err = "SDP browse failed (service discovery may be disabled)";
+    if (records) {
+      sdp_list_free(records, reinterpret_cast<sdp_free_func_t>(sdp_record_free));
+      records = nullptr;
+    }
     sdp_close(session);
-    return out;
+    session = nullptr;
   }
+
+  if (rc != 0 || !session)
+    return out;
 
   for (sdp_list_t *it = records; it; it = it->next) {
     auto *rec = static_cast<sdp_record_t *>(it->data);
@@ -966,12 +1259,21 @@ std::vector<Service> sdp_services(const std::string &addr, std::string &err) {
     Service svc;
     svc.handle = rec->handle;
     svc.name = record_name(rec);
+    // BlueZ does not name these two attributes, so spell the IDs out:
+    // 0x0001 ServiceDescription, 0x0002 ProviderName.
+    svc.description = text_attr(rec, 0x0001);
+    svc.provider = text_attr(rec, 0x0002);
+    svc.public_browse = in_public_browse(rec);
     if (svc.name.empty())
       svc.name = "(unnamed service)";
 
     if (const sdp_data_t *classes =
             sdp_data_get(rec, SDP_ATTR_SVCLASS_ID_LIST))
       collect_class_uuids(classes, svc.classes);
+
+    parse_device_id(sdp_data_get(rec, 0x0200), svc);
+    // BlueZ spells this constant SDP_ATTR_PFILE_DESC_LIST (upstream typo).
+    parse_profile_versions(sdp_data_get(rec, SDP_ATTR_PFILE_DESC_LIST), svc);
 
     const sdp_data_t *protos = sdp_data_get(rec, SDP_ATTR_PROTO_DESC_LIST);
     if (protos) {
@@ -1002,7 +1304,16 @@ AdapterInfo adapter_info(const std::string &iface) {
   AdapterInfo info;
   int devid = devid_from_iface(iface);
   if (devid < 0) {
-    info.error = "adapter not found: " + iface;
+    // Distinguish "this host has no such radio" from "the radio is there but
+    // this process cannot open it": the first needs a different -i, the second
+    // needs CAP_NET_RAW.
+    std::error_code ec;
+    const bool present =
+        std::filesystem::exists("/sys/class/bluetooth/" + iface, ec);
+    info.error = present ? "adapter present but HCI is not readable"
+                               " (needs CAP_NET_RAW): " +
+                               iface
+                         : "adapter not found: " + iface;
     return info;
   }
 
@@ -1056,6 +1367,64 @@ AdapterInfo adapter_info(const std::string &iface) {
 
   hci_close_dev(dd);
   return info;
+}
+
+std::string adapter_label(const std::string &iface) {
+  if (iface.empty())
+    return "(no adapter)";
+
+  const AdapterInfo info = adapter_info(iface);
+  if (!info.error.empty()) {
+    // "adapter present but HCI is not readable" was then wrapped in another
+    // "unreadable:" prefix, which read like a nested error.
+    if (info.error.find("CAP_NET_RAW") != std::string::npos)
+      return iface + " (present; HCI needs CAP_NET_RAW)";
+    return iface + " (unreadable: " + info.error + ")";
+  }
+
+  std::string out = iface;
+  if (!info.address.empty())
+    out += " " + info.address;
+
+  std::vector<std::string> bits;
+  if (!info.manufacturer.empty())
+    bits.push_back(info.manufacturer);
+
+  // The sysfs link tells USB dongles apart from UART/built-in controllers,
+  // which matters when the operator has more than one plugged in. The link is
+  // relative, so resolve it before looking at the bus path.
+  const std::string link = "/sys/class/bluetooth/" + iface + "/device";
+  std::error_code ec;
+  const std::string resolved = std::filesystem::weakly_canonical(link, ec).string();
+  if (!ec) {
+    if (resolved.find("/usb") != std::string::npos)
+      bits.push_back("USB");
+    else if (resolved.find("serial") != std::string::npos ||
+             resolved.find("tty") != std::string::npos)
+      bits.push_back("UART");
+    else if (resolved.find("/mmc") != std::string::npos)
+      bits.push_back("SDIO");
+    else if (resolved.find("/pci") != std::string::npos)
+      bits.push_back("built-in");
+    else if (resolved.find("virtual") != std::string::npos)
+      bits.push_back("virtual");
+  }
+
+  if (info.hci_version >= 0)
+    bits.push_back("HCI " + hci_version_string(info.hci_version));
+  if (info.lmp_version >= 0 && info.lmp_version != info.hci_version)
+    bits.push_back("LMP " + hci_version_string(info.lmp_version));
+
+  if (!bits.empty()) {
+    out += " (";
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+      if (i)
+        out += ", ";
+      out += bits[i];
+    }
+    out += ")";
+  }
+  return out;
 }
 
 std::string profile_name(uint16_t uuid16) {
@@ -1116,8 +1485,12 @@ std::string profile_name(uint16_t uuid16) {
     return "Phonebook Access (PCE)";
   case 0x112F:
     return "Phonebook Access Server (PSE)";
+  case 0x1130:
+    return "Phonebook Access Profile";
   case 0x1132:
     return "Message Access Server";
+  case 0x1134:
+    return "Message Access Profile";
   case 0x1200:
     return "PnP Information";
   case 0x1203:

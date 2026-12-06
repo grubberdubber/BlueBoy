@@ -35,5 +35,7 @@ void audit_log(const std::string &event, const std::string &detail);
 std::string now_iso8601();
 std::string current_user();
 std::string host_name();
+/// Running kernel release, recorded in the session report.
+std::string kernel_release();
 
 } // namespace blueboy

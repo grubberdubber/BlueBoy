@@ -1,8 +1,10 @@
 #include "core/bt.h"
 #include "core/module.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 namespace {
 using namespace blueboy;
@@ -33,6 +35,7 @@ public:
     return "Bounded L2CAP echo test: reachability, RTT and packet loss";
   }
   std::string requirements() const override { return "root or CAP_NET_RAW"; }
+  bool needs_raw_hci() const override { return true; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     ModuleResult r;
@@ -41,13 +44,71 @@ public:
         bt::l2ping(ctx.target, kProbePayload, kProbeCount, kProbeTimeoutMs);
 
     if (st.sent == 0) {
-      r.summary = "L2CAP echo could not be sent to " + ctx.target;
-      r.add("No probe left the local adapter (permissions or adapter state)");
-      if (!st.error.empty())
-        r.add("Kernel reason: " + st.error);
-      r.advise("Run with CAP_NET_RAW and confirm 'bluetoothctl power on'");
-      r.advise("If the reason is 'Host is down', the peer is simply not in "
-               "range or not answering classic L2CAP; no local fix applies");
+      // No raw HCI socket: an echo probe needs CAP_NET_RAW, but a plain L2CAP
+      // client can still open the SDP channel and time the setup. That is a
+      // connect RTT, not an echo RTT, and the report says so.
+      std::vector<double> samples;
+      std::string why = st.error;
+      for (int i = 0; i < kProbeCount; ++i) {
+        const bt::ProbeOutcome res = bt::l2cap_probe(ctx.target, 0x0001, 3000);
+        if (!res.open) {
+          why = res.error;
+          break;
+        }
+        samples.push_back(res.connect_ms);
+      }
+
+      if (!samples.empty()) {
+        double sum = 0.0;
+        for (double s : samples)
+          sum += s;
+        const double avg = sum / static_cast<double>(samples.size());
+        const double mn = *std::min_element(samples.begin(), samples.end());
+        const double mx = *std::max_element(samples.begin(), samples.end());
+
+        r.success = true;
+        std::ostringstream summary;
+        summary << "L2CAP connect RTT: " << samples.size()
+                << " channel(s) to PSM 0x0001, avg " << std::fixed
+                << std::setprecision(1) << avg << " ms (echo unavailable)";
+        r.summary = summary.str();
+
+        r.add("Echo probe needs CAP_NET_RAW, which this process does not hold" +
+              (st.error.empty() ? std::string() : " (" + st.error + ")"));
+        r.add("Fallback: time to open the SDP L2CAP channel " +
+              std::to_string(samples.size()) + " time(s), same radio, no echo");
+        std::ostringstream rtt;
+        rtt << "Connect RTT min/avg/max = " << std::fixed
+            << std::setprecision(1) << mn << " / " << avg << " / " << mx
+            << " ms";
+        r.add(rtt.str());
+        std::ostringstream jitter;
+        jitter << "Jitter (max-min) = " << std::fixed << std::setprecision(1)
+               << (mx - mn) << " ms across " << samples.size() << " sample(s)";
+        r.add(jitter.str());
+        r.add("Link quality = " + quality(avg, 0) +
+              " (connect setup includes page + ACL establishment)");
+
+        r.conclude(Verdict::NotApplicable,
+                   "connect latency baseline measured without raw HCI; not a "
+                   "vulnerability test");
+        r.advise("Grant cap_net_raw for the full echo path (payload size, "
+                 "loss and payload-related jitter)");
+        r.advise("Compare this connect RTT across runs: a rising trend points at "
+                 "interference, distance or a busy peer");
+        return r;
+      }
+
+      // The fallback probe did leave the host: do not blame permissions when
+      // the channel simply did not open.
+      r.summary = "L2CAP channel did not open on " + ctx.target;
+      r.conclude(Verdict::Inconclusive,
+                 "the SDP channel did not open, so latency is unmeasured: " +
+                     (why.empty() ? std::string("no detail") : why));
+      if (!why.empty())
+        r.add("Connect reason: " + why);
+      r.advise("Check that the peer is powered and in range; the echo path was "
+               "never reached");
       return r;
     }
 
@@ -71,7 +132,20 @@ public:
     loss_line << "Loss = " << std::fixed << std::setprecision(1) << loss_pct
               << "% (" << loss << " probe(s) unanswered)";
     r.add(loss_line.str());
+    std::ostringstream jitter;
+    jitter << "Jitter (max-min) = " << std::fixed << std::setprecision(1)
+           << (st.max_ms - st.min_ms) << " ms across " << st.received
+           << " reply(ies)";
+    r.add(jitter.str());
+    r.add("Payload 48 B per echo; band 2.4 GHz ISM shared with Wi-Fi/BLE");
     r.add("Link quality = " + quality(st.avg_ms, loss));
+
+    if (st.received == 0)
+      r.conclude(Verdict::Inconclusive,
+                 "peer ignored every echo; reachability unconfirmed");
+    else
+      r.conclude(Verdict::NotApplicable,
+                 "latency and loss baseline, not a vulnerability test");
 
     if (st.received == 0) {
       r.advise("Unanswered echo usually means the peer is out of range, "

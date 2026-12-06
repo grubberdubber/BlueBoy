@@ -48,10 +48,34 @@ public:
     if (!ver.empty())
       r.add("Remote LMP: " + ver);
 
-    r.success = small.received > 0 || large.received > 0;
-    r.summary = r.success
-                    ? "Peer accepts L2CAP traffic; fragment handling is exposed"
-                    : "Peer did not answer L2CAP echo from this adapter";
+    // A probe that never left the host is a local limitation, not a peer
+    // refusal: blaming the device for a missing capability is a false negative
+    // the operator would carry into the report.
+    const bool nothing_sent = small.sent == 0 && large.sent == 0;
+    const std::string local_error =
+        !small.error.empty() ? small.error : large.error;
+    if (!local_error.empty())
+      r.add("Local: " + local_error);
+
+    r.success = !nothing_sent && (small.received > 0 || large.received > 0);
+
+    if (nothing_sent) {
+      r.summary = "No L2CAP echo left this adapter";
+      r.conclude(Verdict::Inconclusive,
+                 "no probe was sent from this host" +
+                     (local_error.empty() ? std::string() : ": " + local_error) +
+                     "; the peer's fragment handling is untested");
+    } else if (r.success) {
+      r.summary = "Peer accepts L2CAP traffic; fragment handling is exposed";
+      r.conclude(Verdict::Inconclusive,
+                 "peer reassembles L2CAP traffic, but the Android build was "
+                 "not verified");
+    } else {
+      r.summary = "Peer did not answer the L2CAP echo";
+      r.conclude(Verdict::Inconclusive,
+                 "the probes left the adapter and got no reply, so the peer "
+                 "silently dropped them");
+    }
 
     r.add("Fixed in Android security level 2020-02-01 and later");
     r.advise("Confirm the Android build date on the peer; BlueFrag needs a "

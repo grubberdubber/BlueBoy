@@ -2,6 +2,7 @@
 #include "core/config.h"
 #include "core/module.h"
 
+#include <iomanip>
 #include <sstream>
 
 namespace {
@@ -46,8 +47,43 @@ public:
     r.add("Payload " + std::to_string(payload) +
           " B, target rate " + std::to_string(rate) + " pps, duration " +
           std::to_string(duration) + " s (hard caps applied)");
+
+    if (sent > 0) {
+      const double achieved_pps =
+          duration > 0 ? static_cast<double>(sent) / duration : 0.0;
+      std::ostringstream rate_line;
+      rate_line << "Achieved " << std::fixed << std::setprecision(1)
+                << achieved_pps << " pps to the echo endpoint (PSM 1)";
+      const long long wire_bytes =
+          static_cast<long long>(sent) * (payload + 8); // L2CAP header
+      rate_line << ", ~" << wire_bytes << " B offered to the link layer";
+      r.add(rate_line.str());
+    }
+
+    if (sent > 0) {
+      const double loss = 100.0 * (sent - replied) / sent;
+      std::ostringstream loss_line;
+      loss_line << "Reply loss = " << std::fixed << std::setprecision(1) << loss
+                << "% (" << (sent - replied) << "/" << sent << ")";
+      r.add(loss_line.str());
+    }
     r.add("Replies received: " + std::to_string(replied));
     r.add("PSM 1 (SDP) is the standard echo endpoint tested by this module");
+
+    if (sent == 0)
+      r.conclude(Verdict::Inconclusive,
+                 "no echo request left the adapter; permissions or range");
+    else if (replied == 0)
+      r.conclude(Verdict::Vulnerable,
+                 "peer stopped answering under the burst (link drop or "
+                 "buffer exhaustion)");
+    else if (replied < sent)
+      r.conclude(Verdict::Vulnerable,
+                 std::to_string(sent - replied) + " of " +
+                     std::to_string(sent) + " echoes went unanswered");
+    else
+      r.conclude(Verdict::NotVulnerable,
+                 "peer answered every echo in the burst");
 
     if (sent == 0)
       r.advise("No packet left the adapter: check CAP_NET_RAW, adapter power "

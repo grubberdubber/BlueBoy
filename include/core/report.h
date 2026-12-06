@@ -12,6 +12,12 @@ struct ReportEntry {
   std::string target;
   std::string summary;
   std::string timestamp;
+  std::string iface;          // hciX used for the run
+  std::string adapter;        // human readable radio description
+  std::string verdict;        // VULNERABLE / NOT VULNERABLE / INCONCLUSIVE / N/A
+  std::string verdict_reason; // the evidence behind the verdict
+  std::string peer;           // target with OUI vendor and bond state
+  long duration_ms = 0;       // probe time
   bool success = false;
   std::vector<std::string> details;
   std::vector<std::string> recommendations;
@@ -24,10 +30,13 @@ public:
 
   bool write_module(const ReportEntry &e);
   bool write_session(const std::vector<ReportEntry> &entries,
-                     const std::string &iface);
+                     const std::string &adapter);
 
   const std::string &last_path() const { return last_; }
   std::string session_path() const { return session_; }
+
+  /// Why the last write failed: path plus the underlying errno text.
+  const std::string &last_error() const { return last_error_; }
 
   /// RFC 8259 compliant string escaping.
   static std::string json_escape(const std::string &in);
@@ -37,6 +46,7 @@ private:
   std::string dir_;
   std::string last_;
   std::string session_;
+  mutable std::string last_error_;
 };
 
 std::string timestamp_compact(); // YYYYMMDD_HHMMSS

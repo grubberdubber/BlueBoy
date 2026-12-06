@@ -1,15 +1,22 @@
 #include "core/framework.h"
 #include "core/advisories.h"
 #include "core/bluez_dbus.h"
+#include "core/bluez_pair.h"
 #include "core/bt.h"
 #include "core/lab.h"
 #include "core/logger.h"
+#include "core/oui.h"
+#include "core/privilege.h"
+#include "core/style.h"
 #include "core/version.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <getopt.h>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <unistd.h>
@@ -29,12 +36,12 @@ enum ExitCode {
 
 const char *kBanner =
     R"(
-    ____  __           ____
-   / __ )/ /_  _____  / __ )____  __  __
-  / __  / / / / / _ \/ __  / __ \/ / / /
- / /_/ / / /_/ /  __/ /_/ / /_/ / /_/ /
-/_____/_/\__,_/\___/_____/\____/\__, /
-                               /____/
+        ____  __           ____
+       / __ )/ /_  _____  / __ )____  __  __
+      / __  / / / / / _ \/ __  / __ \/ / / /
+     / /_/ / / /_/ /  __/ /_/ / /_/ / /_/ /
+    /_____/_/\__,_/\___/_____/\____/\__, /
+                                   /____/
 )";
 
 std::string resolve_config(const std::string &explicit_path) {
@@ -47,8 +54,13 @@ std::string resolve_config(const std::string &explicit_path) {
   return "/usr/share/blueboy/default.conf";
 }
 
+/// Console wrap width. Long enough for a normal terminal, short enough that a
+/// verdict reason does not scroll off the screen on a laptop.
+constexpr std::size_t kConsoleWidth = 96;
+
 void print_section(const std::string &title) {
-  std::cout << "\n[+] " << title << "\n\n";
+  std::cout << "\n"
+            << style::green("[+]") << " " << style::bold(title) << "\n\n";
 }
 
 } // namespace
@@ -56,11 +68,18 @@ void print_section(const std::string &title) {
 void Framework::print_banner() const {
   if (no_banner_ || quiet_)
     return;
-  std::cout << kBanner;
-  std::cout << "    Bluetooth Security Assessment Framework v" << kVersion
+  // The sudo re-exec must not print the header a second time: the parent
+  // already showed it before asking for the password.
+  if (std::getenv("BLUEBOY_BANNER_SHOWN"))
+    return;
+  std::cout << style::cyan(kBanner);
+  std::cout << "    " << style::bold("BlueBoy")
+            << " Security Assessment Framework " << style::dim(kVersion)
             << "\n";
-  std::cout
-      << "    Read-only audits by default - offensive pack behind --lab\n\n";
+  std::cout << "    "
+            << style::dim(
+                   "Read-only audits by default - offensive pack behind ")
+            << style::yellow("--lab") << "\n\n";
 }
 
 void Framework::print_disclaimer() const {
@@ -99,12 +118,24 @@ Targets:
       --exclude <pattern>     Skip matching targets (glob, repeatable)
       --scope-check <BD_ADDR> Check one address against the allowlist and exit
 
+Module options (pass with -m; see the module's own list in -l):
+      --script <path>         DuckyScript payload for blueducky
+      --channel <n>           RFCOMM channel override (bluesnarf, bluejacking,
+                              bluebug)
+      --folder <path>         OBEX folder to browse (bluesnarf)
+      --object <path>         OBEX object to fetch (bluesnarf)
+      --name <text>           Contact name in the generated vCard (bluejacking)
+      --number <text>         Contact number in the generated vCard
+      --message <text>        Note pushed inside the vCard
+  -O, --option <key=value>    Any other module knob, without a dedicated flag
+
 Environment:
   -i, --interface <hciX>      Local adapter (default: hci0)
       --config <path>         Configuration file
   -o, --output <dir>          Report directory (default: output)
       --scope <path>          Allowlist file, enforced when [scope] enforce=1
       --lab                   Enable the offensive modules (prompts once)
+      --no-elevate            Never re-exec through sudo for adapter access
       --dry-run               Show what would run, send nothing
       --check-config          Validate config, allowlist and registry, then exit
       --accept-terms          Record consent without prompting
@@ -115,6 +146,8 @@ Environment:
   -c, --list-categories       List categories
   -q, --quiet                 No banner, warnings and errors only
       --no-banner             Suppress the banner only
+      --color / --no-color    Force colour on or off (default: only on a tty;
+                              NO_COLOR and TERM=dumb also disable it)
   -v, --verbose               Verbose output
   -d, --debug                 Debug output
   -h, --help                  Show this help
@@ -133,17 +166,42 @@ Examples:
 }
 
 void Framework::list_modules() const {
-  auto mods = ModuleRegistry::instance().all();
-  print_section(std::to_string(mods.size()) + " module(s)");
-  for (auto *m : mods) {
-    std::cout << "  * " << m->name() << "  [" << m->category() << "]"
-              << (m->offensive() ? "  (offensive: needs --lab)" : "") << "\n"
-              << "      " << m->description() << "\n"
-              << "      Reference: " << m->cve()
-              << " | Requires: " << m->requirements() << "\n";
-    if (m->offensive())
-      std::cout << "      Impact: " << m->impact() << "\n";
-    std::cout << "\n";
+  auto all = ModuleRegistry::instance().all();
+  const auto cats = ModuleRegistry::instance().categories();
+  print_section(std::to_string(all.size()) + " module(s) in " +
+                std::to_string(cats.size()) + " categories");
+
+  for (const auto &cat : cats) {
+    auto mods = ModuleRegistry::instance().by_category(cat);
+    std::sort(mods.begin(), mods.end(), [](Module *a, Module *b) {
+      return a->name() < b->name();
+    });
+
+    std::cout << "  " << style::green("+") << " " << style::bold(cat)
+              << style::dim("  (" + std::to_string(mods.size()) + ")") << "\n";
+    for (auto *m : mods) {
+      std::cout << "    " << style::bold(m->name());
+      if (!m->needs_target())
+        std::cout << " " << style::dim("[local]");
+      if (m->needs_raw_hci())
+        std::cout << " " << style::dim("[raw HCI]");
+      if (m->scans_radio())
+        std::cout << " " << style::dim("[radio sweep]");
+      if (m->offensive())
+        std::cout << " " << style::yellow("[offensive: --lab]");
+      std::cout << "\n";
+      for (const auto &line : style::wrap(m->description(), kConsoleWidth - 8))
+        std::cout << "        " << line << "\n";
+      std::cout << "        " << style::dim("Reference: ") << m->cve()
+                << style::dim("  |  Requires: ") << m->requirements() << "\n";
+      if (m->offensive())
+        for (const auto &line : style::wrap("Impact: " + m->impact(),
+                                            kConsoleWidth - 8))
+          std::cout << "        " << style::dim(line) << "\n";
+      for (const auto &line : m->option_help())
+        std::cout << "        " << style::dim("Option: ") << line << "\n";
+      std::cout << "\n";
+    }
   }
 }
 
@@ -152,28 +210,220 @@ void Framework::list_categories() const {
   print_section(std::to_string(cats.size()) + " category(ies)");
   for (const auto &c : cats) {
     auto mods = ModuleRegistry::instance().by_category(c);
-    std::cout << "  * " << c << " (" << mods.size() << " modules)\n";
+    std::cout << "  " << style::green("*") << " " << style::bold(c) << " ("
+              << style::dim(std::to_string(mods.size()) + " modules") << ")\n";
     for (auto *m : mods)
       std::cout << "      - " << m->name() << "\n";
   }
   std::cout << "\n";
 }
 
-void Framework::emit_result(Module *m, const ModuleResult &r) {
-  std::cout << "\n=== [" << m->name() << "] " << (r.success ? "OK" : "FAILED")
-            << " ===\n";
-  std::cout << r.summary << "\n";
+std::string &Framework::adapter_label() {
+  if (adapter_label_.empty())
+    adapter_label_ = bt::adapter_label(iface_);
+  return adapter_label_;
+}
+
+std::string Framework::peer_label(const ModuleContext &ctx) {
+  if (ctx.target.empty())
+    return "(local host)";
+
+  std::string out = ctx.target;
+  const std::string vendor = oui::vendor_for(ctx.target);
+  if (!vendor.empty())
+    out += "  [" + vendor + "]";
+
+  bool bonded = false;
+  std::string name, err;
+  if (bluedbus::device_bonded(ctx.iface, ctx.target, bonded, &name, err)) {
+    if (!name.empty())
+      out += "  \"" + name + "\"";
+    out += bonded ? "  | bonded" : "  | not bonded";
+  }
+  return out;
+}
+
+namespace {
+
+/// "  label     : value", with the value wrapped and continuation lines
+/// aligned under the value. The label is padded in plain text first so colour
+/// never changes the alignment.
+void emit_field(const char *label, const std::string &value) {
+  const std::string prefix = std::string("  ") + label + " : ";
+  const std::size_t avail =
+      kConsoleWidth > prefix.size() ? kConsoleWidth - prefix.size() : 40;
+  const auto lines = style::wrap(value, avail);
+  std::cout << "  " << style::dim(label) << style::dim(" : ") << lines.front()
+            << "\n";
+  const std::string pad(prefix.size(), ' ');
+  for (std::size_t i = 1; i < lines.size(); ++i)
+    std::cout << pad << lines[i] << "\n";
+}
+
+/// Bullet list that wraps and preserves intentional line breaks inside an
+/// item (service_audit and device_profile emit multi-line observations).
+void emit_bullets(const std::vector<std::string> &items) {
+  for (const auto &item : items) {
+    std::istringstream stream(item);
+    std::string part;
+    bool first = true;
+    while (std::getline(stream, part)) {
+      // Leading spaces are intentional hierarchy ("    when: ..." under a
+      // match). Wrap used to eat them, which flattened per-device blocks in
+      // advisory_sweep into one undifferentiated list.
+      const std::size_t lead = part.find_first_not_of(' ');
+      const std::string body =
+          lead == std::string::npos ? std::string() : part.substr(lead);
+      const auto lines = style::wrap(body, kConsoleWidth - 8);
+      if (lead != std::string::npos && lead > 0) {
+        // Sub-line ("when:", "fixed:", per-channel note): indent under the
+        // finding instead of pretending it is another finding.
+        for (const auto &l : lines)
+          std::cout << "        " << l << "\n";
+      } else {
+        std::cout << (first ? "    " + style::dim("-") + " " : "      ")
+                  << lines.front() << "\n";
+        for (std::size_t i = 1; i < lines.size(); ++i)
+          std::cout << "      " << lines[i] << "\n";
+      }
+      first = false;
+    }
+  }
+}
+
+std::string human_duration(long ms) {
+  if (ms <= 0)
+    return {};
+  std::ostringstream out;
+  if (ms < 1000)
+    out << ms << " ms";
+  else
+    out << std::fixed << std::setprecision(1) << (ms / 1000.0) << " s";
+  return out.str();
+}
+
+} // namespace
+
+void Framework::emit_result(Module *m, const ModuleContext &ctx,
+                            const ModuleResult &r) {
+  // One rule, one identity line. The state (OK/FAILED) is about the run; the
+  // verdict below is about the target. Keeping them apart stops a failed run
+  // from reading like a clean device.
+  std::cout << "\n" << style::dim(std::string(kConsoleWidth, '-')) << "\n";
+  std::cout << "  " << style::bold(m->name()) << style::dim("  [") 
+            << style::cyan(m->category()) << style::dim("]  ")
+            << (r.success ? style::green("OK") : style::red("FAILED"))
+            << "\n" << style::dim(std::string(kConsoleWidth, '-')) << "\n";
+
+  // A module that never touches the radio should not name an antenna: it
+  // implies the result came from that adapter.
+  emit_field("adapter   ", m->uses_adapter()
+                               ? adapter_label()
+                               : std::string("(not used: local module)"));
+  emit_field("peer      ", peer_label(ctx));
+  if (m->cve() != "-")
+    emit_field("reference ", m->cve());
+  if (!ctx.options.empty()) {
+    std::string opts;
+    for (const auto &kv : ctx.options)
+      opts += (opts.empty() ? "" : ", ") + kv.first + "=" + kv.second;
+    emit_field("options   ", opts);
+  }
+  if (const std::string took = human_duration(r.elapsed_ms); !took.empty())
+    emit_field("elapsed   ", took);
+
+  std::cout << "  " << style::dim("verdict   ") << style::dim(" : ")
+            << "[" << style::verdict(r.verdict) << "]\n";
+  if (!r.verdict_reason.empty())
+    emit_field("reason    ", r.verdict_reason);
+
+  std::cout << "\n  " << style::bold("Result") << "\n";
+  emit_bullets({r.summary});
+
   if (!r.details.empty()) {
-    std::cout << "\n  Observations:\n";
-    for (const auto &d : r.details)
-      std::cout << "    - " << d << "\n";
+    std::cout << "\n  " << style::bold("Observations")
+              << style::dim("  (" + std::to_string(r.details.size()) + ")")
+              << "\n";
+    emit_bullets(r.details);
   }
   if (!r.recommendations.empty()) {
-    std::cout << "\n  Recommendations:\n";
-    for (const auto &a : r.recommendations)
-      std::cout << "    - " << a << "\n";
+    std::cout << "\n  " << style::bold("Recommendations")
+              << style::dim("  (" + std::to_string(r.recommendations.size()) +
+                            ")")
+              << "\n";
+    emit_bullets(r.recommendations);
   }
   std::cout << "\n";
+}
+
+void Framework::print_session_summary() {
+  if (session_.size() < 2)
+    return;
+
+  std::size_t module_w = 6, verdict_w = 7, target_w = 7;
+  for (const auto &e : session_) {
+    module_w = std::max(module_w, e.module.size());
+    verdict_w = std::max(verdict_w, e.verdict.size());
+    target_w = std::max(target_w, e.target.empty() ? 7 : e.target.size());
+  }
+
+  // Left-align before any setw(): the default is right, which ate the module
+  // padding and printed "advisory_scanINCONCLUSIVE".
+  std::cout << std::left;
+
+  std::cout << "\n"
+            << style::green("[+]") << " "
+            << style::bold("Session summary") << style::dim(
+                   "  " + std::to_string(session_.size()) + " module(s)  |  " +
+                   adapter_label())
+            << "\n\n";
+  std::cout << "  " << style::dim(std::string(module_w + verdict_w + target_w + 4,
+                                             '-'))
+            << "\n";
+  // Pad before painting: setw() measures the SGR bytes when colour is on.
+  std::string head = "module";
+  head.resize(module_w + 2, ' ');
+  std::string vhead = "verdict";
+  vhead.resize(verdict_w + 2, ' ');
+  std::cout << "  " << style::dim(head) << style::dim(vhead)
+            << style::dim("target") << "\n";
+  for (const auto &e : session_) {
+    std::cout << "  " << std::setw(static_cast<int>(module_w) + 2) << e.module;
+    const std::string cell = e.verdict.empty() ? "-" : e.verdict;
+    // The padding has to be plain text: an SGR sequence has no width, so it is
+    // added after the column is sized or the table skews when colour is on.
+    const std::size_t pad =
+        verdict_w + 2 > cell.size() ? verdict_w + 2 - cell.size() : 0;
+    const std::string target = e.target.empty() ? "(local)" : e.target;
+    std::cout << style::paint(cell, cell == "VULNERABLE"       ? "\033[1;31m"
+                                    : cell == "NOT VULNERABLE" ? "\033[1;32m"
+                                    : cell == "INCONCLUSIVE"   ? "\033[1;33m"
+                                                               : "\033[2m")
+              << std::string(pad, ' ') << std::left
+              << std::setw(static_cast<int>(target_w)) << target << "\n";
+  }
+
+  int vuln = 0, clean = 0, unknown = 0, na = 0;
+  for (const auto &e : session_) {
+    if (e.verdict == "VULNERABLE")
+      ++vuln;
+    else if (e.verdict == "NOT VULNERABLE")
+      ++clean;
+    else if (e.verdict == "INCONCLUSIVE")
+      ++unknown;
+    else
+      ++na;
+  }
+  std::cout << "  " << style::dim(std::string(module_w + verdict_w + target_w + 4,
+                                             '-'))
+            << "\n  " << style::bold("totals") << "    "
+            << style::verdict(Verdict::Vulnerable) << " " << vuln
+            << style::dim("  |  ") << style::verdict(Verdict::NotVulnerable)
+            << " " << clean << style::dim("  |  ")
+            << style::verdict(Verdict::Inconclusive) << " " << unknown
+            << style::dim("  |  ") << style::verdict(Verdict::NotApplicable)
+            << " " << na << "\n";
+  std::cout << std::right << "\n";
 }
 
 void Framework::record(Module *m, const ModuleContext &ctx,
@@ -185,6 +435,12 @@ void Framework::record(Module *m, const ModuleContext &ctx,
   e.target = ctx.target;
   e.summary = r.summary;
   e.success = r.success;
+  e.iface = ctx.iface;
+  e.adapter = adapter_label();
+  e.verdict = verdict_label(r.verdict);
+  e.verdict_reason = r.verdict_reason;
+  e.peer = peer_label(ctx);
+  e.duration_ms = r.elapsed_ms;
   e.details = r.details;
   e.recommendations = r.recommendations;
   e.timestamp = timestamp_compact();
@@ -192,7 +448,8 @@ void Framework::record(Module *m, const ModuleContext &ctx,
   if (writer_.write_module(e))
     session_.push_back(std::move(e));
   else
-    LOG_WARN("Could not write report for " << m->name());
+    LOG_ERROR("Could not write the report for " << m->name() << ": "
+                                                << writer_.last_error());
 }
 
 int Framework::do_scan() {
@@ -205,23 +462,146 @@ int Framework::do_scan() {
   opt.seconds = config_.get_int("scan", "inquiry_seconds", 10);
   opt.max_devices = config_.get_int("scan", "max_devices", 64);
 
-  LOG_INFO("BR/EDR inquiry on " << iface_ << " for " << opt.seconds
+  // State the radio before the sweep starts, not after it: the operator has to
+  // know which antenna is actually scanning while it scans.
+  std::cout << "\n"
+            << style::green("[+] Antenna:") << " "
+            << style::bold(adapter_label()) << "\n";
+  std::cout << style::green("[+] Scanning:") << " BR/EDR inquiry, "
+            << opt.seconds << "s, passive listening\n";
+  std::cout.flush();
+
+  LOG_INFO("BR/EDR inquiry on " << adapter_label() << " for " << opt.seconds
                                 << "s (bounded, passive listening)");
 
   std::string err;
   auto devices = bt::inquiry(iface_, opt, err);
 
-  std::cout << "\n[+] Found " << devices.size() << " device(s):\n\n";
+  std::cout << "\n"
+            << style::green("[+] Found") << " "
+            << style::bold(std::to_string(devices.size())) << " device(s):\n\n";
   for (const auto &d : devices) {
-    std::cout << "  " << d.address << "  "
-              << (d.name.empty() ? "(unknown)" : d.name) << "\n";
+    std::cout << "  " << style::cyan(d.address) << "  "
+              << (d.name.empty() ? style::dim("(unknown)") : d.name) << "\n";
   }
   if (!err.empty())
-    std::cout << "\n    note: " << err << "\n";
+    std::cout << "\n    " << style::yellow("note: " + err) << "\n";
   std::cout << "\n";
 
   audit_log("scan.br_edr", iface_ + " found=" + std::to_string(devices.size()));
   return kOk;
+}
+
+/// Bring the local adapter up before radio work so a cold host does not fail
+/// every module. Failures are logged, never fatal: the module reports the real
+/// error with more context.
+bool Framework::ensure_adapter_ready() {
+  if (adapter_checked_)
+    return true;
+  adapter_checked_ = true;
+
+  if (!config_.get_bool("general", "auto_power", true))
+    return true;
+
+  bool powered = false;
+  std::string err;
+  if (!bluedbus::adapter_powered(iface_, powered, err)) {
+    LOG_DEBUG("adapter state unavailable: " << err);
+    return false;
+  }
+  if (powered)
+    return true;
+
+  if (!bluedbus::set_adapter_powered(iface_, true, err)) {
+    LOG_WARN("Adapter " << iface_
+                        << " is off and could not be powered on: " << err);
+    return false;
+  }
+  LOG_INFO("Adapter " << iface_ << " was off; powered it on");
+  audit_log("adapter.power", iface_ + " powered=on");
+  return true;
+}
+
+/// Bond with the target when a module needs an authenticated link. The agent
+/// answers Just Works / numeric comparison and the configured PIN list, so the
+/// operator no longer has to pair by hand before running an offensive module.
+/// A phone that asks its user to confirm still needs that one tap: pairing is a
+/// two-sided protocol and no host-side tool can answer for the peer.
+std::vector<std::string> Framework::prepare_bond(Module *m,
+                                                 const std::string &target) {
+  std::vector<std::string> notes;
+  if (target.empty())
+    return notes;
+
+  ModuleContext probe;
+  probe.target = target;
+  probe.iface = iface_;
+  probe.config = &config_;
+  if (!m->needs_bond(probe))
+    return notes;
+
+  if (!config_.get_bool("pairing", "auto_pair", true)) {
+    notes.emplace_back("[pairing] auto_pair is off: the module needs a bond "
+                       "created beforehand");
+    return notes;
+  }
+  if (!bluedbus::available()) {
+    notes.emplace_back("Pairing automation unavailable (no sd-bus): pair the "
+                       "device with bluetoothctl before this module");
+    return notes;
+  }
+
+  bluedbus::PairOptions opt;
+  opt.pins = bluedbus::parse_pins(
+      config_.get("pairing", "pins", "0000,1234,1111,8888"));
+  opt.timeout_ms = config_.get_int("pairing", "timeout_ms", 30000);
+  opt.trust = config_.get_bool("pairing", "trust", false);
+
+  LOG_INFO("Bonding with " << target << " automatically (agent: "
+                           << (opt.pins.empty()
+                                   ? std::string("Just Works")
+                                   : std::to_string(opt.pins.size()) +
+                                         " PIN(s) configured")
+                           << ")");
+  audit_log("pair.attempt", target + " iface=" + iface_);
+
+  const bluedbus::PairResult pr = bluedbus::pair_device(iface_, target, opt);
+  if (!pr.note.empty())
+    notes.push_back("Pairing: " + pr.note);
+
+  if (pr.bonded) {
+    notes.push_back(
+        "Bond established" +
+        (pr.device_name.empty() ? std::string() : " with " + pr.device_name) +
+        (pr.paired_now ? " during this run"
+                       : " (already present in the key store)"));
+    audit_log("pair.bonded", target);
+  } else {
+    notes.push_back("Pairing did not complete: " +
+                    (pr.error.empty() ? "no link key was stored" : pr.error));
+    notes.emplace_back("If the peer shows a confirmation dialog, accept it: "
+                       "pairing is two-sided and cannot be accepted remotely");
+    audit_log("pair.failed", target + " " + pr.error);
+  }
+  return notes;
+}
+
+int Framework::verify_adapter() const {
+  if (bt::iface_exists(iface_))
+    return 0;
+
+  // Without this check every module blamed the peer for a stale index:
+  // "no device answered the inquiry" when hci2 had simply become hci0.
+  LOG_ERROR("Adapter '" << iface_ << "' does not exist on this host");
+  std::cout << style::yellow("[!]")
+            << " HCI indexes are renumbered on every reboot or USB "
+               "re-enumeration.\n"
+            << style::yellow("[!]")
+            << " Present now: " << bt::adapter_inventory() << "\n"
+            << style::yellow("[!]")
+            << " Re-run with the matching -i hciN, or omit -i to use the "
+               "default controller.\n";
+  return kUsage;
 }
 
 int Framework::run_module(const std::string &name, const std::string &target) {
@@ -231,12 +611,26 @@ int Framework::run_module(const std::string &name, const std::string &target) {
     return kUsage;
   }
 
+  if (const int rc = verify_adapter(); rc != 0)
+    return rc;
+
   ModuleContext ctx;
   ctx.iface = iface_;
   ctx.output_dir = output_dir_;
   ctx.verbose = verbose_;
   ctx.debug = debug_;
   ctx.config = &config_;
+  ctx.options = cli_options_;
+
+  // Silently dropping --script on a module that never reads it would look like
+  // the option worked. Say so instead.
+  if (!ctx.options.empty() && m->option_help().empty()) {
+    std::string keys;
+    for (const auto &kv : ctx.options)
+      keys += (keys.empty() ? "" : ", ") + kv.first;
+    LOG_WARN("'" << m->name() << "' does not take per-module options; ignoring "
+                 << keys);
+  }
 
   if (m->needs_target()) {
     if (target.empty()) {
@@ -277,19 +671,40 @@ int Framework::run_module(const std::string &name, const std::string &target) {
   if (m->offensive() && !offensive_gate(m, ctx.target))
     return kLabDenied;
 
+  if (m->needs_target())
+    ensure_adapter_ready();
+
+  const std::vector<std::string> bond_notes = prepare_bond(m, ctx.target);
+
+  if (m->scans_radio()) {
+    std::cout << "\n[+] Antenna: " << adapter_label() << "\n";
+    std::cout << "[+] Scanning now; results follow when the sweep ends\n";
+    std::cout.flush();
+  }
+
   LOG_INFO("Running module '"
-           << m->name() << "'"
+           << m->name() << "' via " << adapter_label()
            << (ctx.target.empty() ? "" : " against " + ctx.target));
   audit_log("module.run",
             m->name() + " " + (ctx.target.empty() ? "(local)" : ctx.target));
 
+  const auto started = std::chrono::steady_clock::now();
   ModuleResult r = m->run(ctx);
-  emit_result(m, r);
+  r.elapsed_ms =
+      static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - started)
+                            .count());
+  for (auto it = bond_notes.rbegin(); it != bond_notes.rend(); ++it)
+    r.details.insert(r.details.begin(), *it);
+  emit_result(m, ctx, r);
   record(m, ctx, r);
   return r.success ? kOk : kModuleFailed;
 }
 
 int Framework::run_category(const std::string &cat, const std::string &target) {
+  if (const int rc = verify_adapter(); rc != 0)
+    return rc;
+
   auto mods = ModuleRegistry::instance().by_category(cat);
   if (mods.empty()) {
     LOG_ERROR("Unknown category: " << cat);
@@ -320,6 +735,27 @@ int Framework::run_category(const std::string &cat, const std::string &target) {
 }
 
 bool Framework::target_allowed(const std::string &target) {
+  // Hard denylist, checked before anything else and independent of the scope
+  // allowlist: a device that must never be touched stays untouched even when a
+  // broad allowlist or a copy-pasted command would otherwise reach it.
+  const std::string denied = config_.get("safety", "denied_macs", "");
+  std::istringstream denied_stream(denied);
+  std::string entry;
+  while (std::getline(denied_stream, entry, ',')) {
+    const auto first = entry.find_first_not_of(" \t");
+    const auto last = entry.find_last_not_of(" \t");
+    if (first == std::string::npos)
+      continue;
+    entry = entry.substr(first, last - first + 1);
+    if (Scope::glob_match(entry, target)) {
+      LOG_ERROR("Target " << target
+                          << " is in the hard denylist ([safety] denied_macs) "
+                             "and will never be touched");
+      audit_log("safety.denied", target + " pattern=" + entry);
+      return false;
+    }
+  }
+
   for (const auto &pattern : excludes_) {
     if (Scope::glob_match(pattern, target)) {
       LOG_INFO("Target " << target << " matches --exclude '" << pattern
@@ -346,7 +782,7 @@ bool Framework::target_allowed(const std::string &target) {
 }
 
 int Framework::check_config() const {
-  std::cout << "[+] Config: "
+  std::cout << style::green("[+]") << " " << style::dim("Config: ")
             << (config_path_.empty() ? "(built-in defaults)" : config_path_)
             << "\n"
             << "    interface   : " << iface_ << "\n"
@@ -354,33 +790,32 @@ int Framework::check_config() const {
             << "    modules     : " << ModuleRegistry::instance().all().size()
             << "\n"
             << "    bluez dbus  : "
-            << (bluedbus::available() ? "available (sd-bus)"
-                                      : "unavailable")
+            << (bluedbus::available() ? "available (sd-bus)" : "unavailable")
             << "\n";
 
-  const std::string db = config_.get("advisories", "file",
-                                     "config/advisories.conf");
+  const std::string db = config_.resolve_asset_path(
+      config_.get("advisories", "file", "config/advisories.conf"));
   std::string db_err;
   const auto advisories = load_advisories(db, db_err);
   std::cout << "    advisories  : " << advisories.size() << " entr"
-            << (advisories.size() == 1 ? "y" : "ies") << " from " << db
-            << "\n";
+            << (advisories.size() == 1 ? "y" : "ies") << " from " << db << "\n";
   if (!db_err.empty())
     std::cout << "    [!] " << db_err << "\n";
 
   if (!scope_enforced_) {
     std::cout << "    scope       : not enforced (allowlist ignored)\n"
-              << "[+] Config OK\n";
+              << style::green("[+]") << " " << style::bold("Config OK") << "\n";
     return kOk;
   }
 
   std::cout << "    scope       : enforced, " << scope_.patterns().size()
             << " pattern(s)\n";
   if (scope_.patterns().empty()) {
-    std::cout << "[!] Allowlist is empty: every target would be denied\n";
+    std::cout << style::yellow("[!]")
+              << " Allowlist is empty: every target would be denied\n";
     return kUsage;
   }
-  std::cout << "[+] Config OK\n";
+  std::cout << style::green("[+]") << " " << style::bold("Config OK") << "\n";
   return kOk;
 }
 
@@ -393,27 +828,31 @@ int Framework::check_scope(const std::string &target) const {
 
   for (const auto &pattern : excludes_)
     if (Scope::glob_match(pattern, addr)) {
-      std::cout << "[-] " << addr << " is excluded by --exclude '" << pattern
-                << "'\n";
+      std::cout << style::red("[-]") << " " << addr
+                << " is excluded by --exclude '" << pattern << "'\n";
       return kScopeDenied;
     }
 
   if (!scope_enforced_) {
-    std::cout << "[!] Scope is not enforced, so " << addr
-              << " would be allowed. Enable [scope] enforce for a real check.\n";
+    std::cout
+        << style::yellow("[!]") << " Scope is not enforced, so " << addr
+        << " would be allowed. Enable [scope] enforce for a real check.\n";
     return kOk;
   }
 
   if (scope_.allows(addr)) {
-    std::cout << "[+] " << addr << " is inside the authorised scope\n";
+    std::cout << style::green("[+]") << " " << addr
+              << " is inside the authorised scope\n";
     return kOk;
   }
 
-  std::cout << "[-] " << addr << " is OUTSIDE the authorised scope\n";
+  std::cout << style::red("[-]") << " " << addr << " is "
+            << style::red("OUTSIDE") << " the authorised scope\n";
   return kScopeDenied;
 }
 
-std::vector<std::string> Framework::load_targets(const std::string &path) const {
+std::vector<std::string>
+Framework::load_targets(const std::string &path) const {
   std::vector<std::string> out;
   std::ifstream in(path);
   if (!in) {
@@ -490,8 +929,7 @@ bool Framework::offensive_gate(Module *m, const std::string &target) {
   const LabDecision decision = evaluate_lab(lab_, in_scope);
 
   if (decision != LabDecision::Allowed) {
-    LOG_ERROR("'" << m->name() << "' is an offensive module. "
-                  << lab_denial_reason(decision));
+    LOG_ERROR("'" << m->name() << "': " << lab_denial_reason(decision));
     audit_log("offensive.denied",
               m->name() + " " + target +
                   " reason=" + std::to_string(static_cast<int>(decision)));
@@ -512,8 +950,8 @@ bool Framework::offensive_gate(Module *m, const std::string &target) {
       return false;
     if (answer.empty() || (answer[0] != 'y' && answer[0] != 'Y')) {
       std::cout << "Aborted. Nothing was sent.\n";
-      audit_log("offensive.denied", m->name() + " " + target +
-                                        " reason=operator-declined");
+      audit_log("offensive.denied",
+                m->name() + " " + target + " reason=operator-declined");
       return false;
     }
     offensive_ack_ = true;
@@ -680,8 +1118,19 @@ int Framework::run(int argc, char **argv) {
       {"scope-check", required_argument, nullptr, 1014},
       {"targets", required_argument, nullptr, 'L'},
       {"exclude", required_argument, nullptr, 1015},
+      {"no-elevate", no_argument, nullptr, 1016},
+      {"script", required_argument, nullptr, 1017},
+      {"channel", required_argument, nullptr, 1018},
+      {"object", required_argument, nullptr, 1019},
+      {"folder", required_argument, nullptr, 1020},
+      {"name", required_argument, nullptr, 1021},
+      {"number", required_argument, nullptr, 1022},
+      {"message", required_argument, nullptr, 1023},
+      {"option", required_argument, nullptr, 1024},
       {"verbose", no_argument, nullptr, 'v'},
       {"debug", no_argument, nullptr, 'd'},
+      {"color", no_argument, nullptr, 1025},
+      {"no-color", no_argument, nullptr, 1026},
       {nullptr, 0, nullptr, 0}};
 
   std::string cfg_path;
@@ -700,7 +1149,7 @@ int Framework::run(int argc, char **argv) {
   bool revoke = false;
 
   int c;
-  while ((c = getopt_long(argc, argv, "hlcsm:t:i:o:L:qvd", long_opts,
+  while ((c = getopt_long(argc, argv, "hlcsm:t:i:o:L:qvdO:", long_opts,
                           nullptr)) != -1) {
     switch (c) {
     case 'h':
@@ -760,11 +1209,52 @@ int Framework::run(int argc, char **argv) {
     case 1015:
       excludes_.emplace_back(optarg);
       break;
+    case 1016:
+      no_elevate_ = true;
+      break;
+    case 1017:
+      cli_options_["script"] = optarg;
+      break;
+    case 1018:
+      cli_options_["channel"] = optarg;
+      break;
+    case 1019:
+      cli_options_["object"] = optarg;
+      break;
+    case 1020:
+      cli_options_["folder"] = optarg;
+      break;
+    case 1021:
+      cli_options_["name"] = optarg;
+      break;
+    case 1022:
+      cli_options_["number"] = optarg;
+      break;
+    case 1023:
+      cli_options_["message"] = optarg;
+      break;
+    case 'O':
+    case 1024: {
+      const std::string kv = optarg;
+      const auto eq = kv.find('=');
+      if (eq == std::string::npos || eq == 0 || eq + 1 == kv.size()) {
+        LOG_ERROR("Bad --option '" << kv << "': expected key=value");
+        return kUsage;
+      }
+      cli_options_[kv.substr(0, eq)] = kv.substr(eq + 1);
+      break;
+    }
     case 'v':
       verbose_ = true;
       break;
     case 'd':
       debug_ = true;
+      break;
+    case 1025:
+      style::set_enabled(true);
+      break;
+    case 1026:
+      style::set_enabled(false);
       break;
     case 1000:
       category = optarg;
@@ -826,9 +1316,11 @@ int Framework::run(int argc, char **argv) {
 
   scope_enforced_ = config_.get_bool("scope", "enforce", false);
   if (scope_enforced_) {
-    const std::string file = scope_path.empty()
-                                 ? config_.get("scope", "allowlist_file", "")
-                                 : scope_path;
+    const std::string file =
+        scope_path.empty()
+            ? config_.resolve_asset_path(
+                  config_.get("scope", "allowlist_file", ""))
+            : scope_path;
     if (file.empty()) {
       LOG_ERROR("[scope] enforce is on but no allowlist_file is configured");
       return kScopeDenied;
@@ -858,6 +1350,12 @@ int Framework::run(int argc, char **argv) {
     return kUsage;
   }
 
+  if (!cli_options_.empty() && module.empty() && category.empty()) {
+    LOG_ERROR("--script/--channel/--object/--folder/--name/--number/--message/"
+              "-O tune one module: add -m <module>");
+    return kUsage;
+  }
+
   std::vector<std::string> targets;
   if (!targets_file.empty()) {
     targets = load_targets(targets_file);
@@ -877,6 +1375,45 @@ int Framework::run(int argc, char **argv) {
       return kConsentRequired;
   }
 
+  // Radio work needs CAP_NET_RAW (sockets) and CAP_NET_ADMIN (HCI connect,
+  // pairing, adapter power). Ask sudo once instead of making the operator
+  // re-run the command by hand; the child does the actual work.
+  // Only modules that genuinely open raw HCI sockets or bonding need this;
+  // SDP, L2CAP and RFCOMM client sockets are unprivileged, so a plain
+  // enumeration run must not trigger a password prompt.
+  bool wants_privileges = scan || le_scan;
+  if (!module.empty()) {
+    if (Module *m = ModuleRegistry::instance().get(module))
+      wants_privileges =
+          wants_privileges || m->offensive() || m->needs_raw_hci();
+  }
+  if (!category.empty()) {
+    for (Module *m : ModuleRegistry::instance().by_category(category))
+      if (m->offensive() || m->needs_raw_hci())
+        wants_privileges = true;
+  }
+
+  if (!dry_run_ && wants_privileges) {
+    const bool allowed = !no_elevate_ &&
+                         config_.get_bool("runtime", "auto_elevate", true) &&
+                         ::isatty(STDIN_FILENO);
+    const std::string reason =
+        module.empty() ? std::string("adapter access") : "module " + module;
+    const priv::ElevationResult el = priv::elevate(argc, argv, allowed, reason);
+    if (el.reexeced) {
+      // 127 means sudo itself never ran (not installed, or refused); report it
+      // as a usage problem instead of leaking an unrelated exit code.
+      const int code = el.code == 127 ? kUsage : el.code;
+      if (code != 0)
+        LOG_ERROR(el.message);
+      return code;
+    }
+    if (priv::sufficient(priv::current()))
+      LOG_DEBUG(el.message);
+    else
+      LOG_WARN(el.message);
+  }
+
   LOG_INFO("Loaded " << ModuleRegistry::instance().all().size()
                      << " module(s)");
   audit_log("session.start",
@@ -891,6 +1428,7 @@ int Framework::run(int argc, char **argv) {
                 << config_.get_int("scan", "inquiry_seconds", 10) << "s\n";
       return kOk;
     }
+    ensure_adapter_ready();
     rc = do_scan();
   } else if (le_scan) {
     if (dry_run_) {
@@ -901,6 +1439,11 @@ int Framework::run(int argc, char **argv) {
     bt::LeScanOptions opt;
     opt.seconds = config_.get_int("scan", "le_seconds", 8);
     opt.max_devices = config_.get_int("scan", "max_devices", 64);
+    std::cout << "\n[+] Antenna: " << adapter_label() << "\n";
+    std::cout << "[+] Scanning: BLE advertising, " << opt.seconds
+              << "s, no connections\n";
+    std::cout.flush();
+
     std::string err;
     auto devices = bt::le_scan(iface_, opt, err);
     std::cout << "\n[+] Found " << devices.size() << " BLE advertiser(s):\n\n";
@@ -924,7 +1467,9 @@ int Framework::run(int argc, char **argv) {
   else
     print_usage();
 
-  if (!session_.empty() && writer_.write_session(session_, iface_))
+  print_session_summary();
+
+  if (!session_.empty() && writer_.write_session(session_, adapter_label()))
     std::cout << "[+] Session report: " << writer_.session_path() << "\n";
 
   audit_log("session.end", "rc=" + std::to_string(rc));

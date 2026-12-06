@@ -38,7 +38,12 @@ std::vector<std::string> split_list(const std::string &value) {
 
 bool known_match(const std::string &m) {
   return m == "any" || m == "sdp" || m == "l2cap" || m == "rfcomm" ||
-         m == "fast_pair";
+         m == "fast_pair" || m == "ble";
+}
+
+bool known_platform_token(const std::string &p) {
+  return p == "any" || p == "android" || p == "apple" || p == "bluez" ||
+         p == "windows" || p == "zephyr" || p == "accessory";
 }
 
 bool known_severity(const std::string &s) {
@@ -93,6 +98,11 @@ std::vector<Advisory> load_advisories(const std::string &path,
       have_entry = false;
       return;
     }
+    if (!known_platform_token(current.platform)) {
+      err += "unknown platform '" + current.platform + "' in [" + current.key +
+             "]; ";
+      current.platform = "any";
+    }
     if (!known_severity(current.severity)) {
       err += "unknown severity '" + current.severity + "' in [" + current.key +
              "]; ";
@@ -135,6 +145,8 @@ std::vector<Advisory> load_advisories(const std::string &path,
       current.severity = lower(value);
     else if (key == "match")
       current.match = lower(value);
+    else if (key == "platform")
+      current.platform = lower(value);
     else if (key == "vendors")
       current.vendors = split_list(value);
     else if (key == "condition")
@@ -157,6 +169,18 @@ std::vector<Advisory> load_advisories(const std::string &path,
   return out;
 }
 
+bool known_platform(const std::string &platform) {
+  return known_platform_token(lower(platform));
+}
+
+bool platform_matches(const Advisory &a,
+                      const std::vector<std::string> &platforms) {
+  if (a.platform.empty() || a.platform == "any")
+    return true;
+  return std::find(platforms.begin(), platforms.end(), a.platform) !=
+         platforms.end();
+}
+
 bool advisory_matches(const Advisory &a, bool sdp, bool l2cap, bool rfcomm,
                       bool fast_pair, const std::string &vendor) {
   bool surface = false;
@@ -170,6 +194,8 @@ bool advisory_matches(const Advisory &a, bool sdp, bool l2cap, bool rfcomm,
     surface = rfcomm;
   else if (a.match == "fast_pair")
     surface = fast_pair;
+  // "ble" is deliberately never satisfied here: this DB matcher only sees the
+  // BR/EDR fingerprint, so a BLE-only advisory cannot be indicated by it.
 
   if (!surface)
     return false;

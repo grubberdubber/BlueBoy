@@ -1,6 +1,7 @@
 #include "core/bt.h"
 #include "core/config.h"
 #include "core/module.h"
+#include "hci_probe.h"
 
 #include <sstream>
 
@@ -32,8 +33,14 @@ public:
     const int psm = ctx.config->get_int("dos", "churn_psm", 0x0001);
     const int cycles = ctx.config->get_int("dos", "cycles", 40);
 
+    // Baseline: does the peer answer SDP before the churn? Without it, a
+    // failed post-check says nothing.
+    const bool answers_before = offensive::answers_sdp(ctx.target);
+
     const int ok = bt::l2cap_connect_cycles(ctx.target,
                                             static_cast<uint16_t>(psm), cycles);
+
+    const bool answers_after = offensive::still_alive(ctx.target);
 
     std::ostringstream summary;
     summary << "Completed " << ok << "/" << cycles << " connect/disconnect cycle(s)";
@@ -48,6 +55,31 @@ public:
     r.add("No malformed LMP PDU is generated: this is churn, not a BrakTooth "
           "crash reproduction");
     r.add("Cap: 200 cycles (enforced in bt.cpp)");
+
+    r.add(std::string("SDP before churn: ") +
+          (answers_before ? "answered" : "no answer"));
+    r.add(std::string("SDP after churn: ") +
+          (answers_after ? "answered" : "no answer"));
+
+    // Refusing links during churn is ordinary link-manager back-pressure on a
+    // busy phone; only losing the service afterwards is evidence of impact.
+    if (ok == 0)
+      r.conclude(Verdict::Inconclusive,
+                 "no connection succeeded, so nothing was stressed");
+    else if (answers_before && !answers_after)
+      r.conclude(Verdict::Vulnerable,
+                 "the peer stopped answering SDP after " + std::to_string(ok) +
+                     " of " + std::to_string(cycles) +
+                     " cycles: the service became unavailable");
+    else if (ok < cycles)
+      r.conclude(Verdict::Inconclusive,
+                 "peer refused " + std::to_string(cycles - ok) + " of " +
+                     std::to_string(cycles) + " cycles but still answers SDP: "
+                     "back-pressure, not a crash");
+    else
+      r.conclude(Verdict::NotVulnerable,
+                 "peer accepted all " + std::to_string(cycles) +
+                     " cycles and still answers SDP");
 
     if (ok == 0)
       r.advise("The PSM is closed or the peer is out of range; churn needs at "

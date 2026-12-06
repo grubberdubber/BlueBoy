@@ -50,6 +50,12 @@ public:
                     ? "Peer exposes an unauthenticated baseband/L2CAP surface"
                     : "Peer did not answer SDP or L2CAP from this adapter";
 
+    r.conclude(Verdict::Inconclusive,
+               reachable
+                   ? "unauthenticated surface reachable, but the stack version "
+                     "decides whether BlueBorne applies"
+                   : "no SDP or L2CAP answer: exposure could not be measured");
+
     if (reachable)
       r.add("Reachability is the prerequisite for BlueBorne, not proof of a "
             "vulnerability: the stack version decides that");

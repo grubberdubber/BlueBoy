@@ -13,6 +13,7 @@
 #include <pwd.h>
 #include <sstream>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <system_error>
 #include <unistd.h>
 
@@ -200,6 +201,13 @@ std::string host_name() {
   char buf[256] = {0};
   if (gethostname(buf, sizeof(buf) - 1) == 0)
     return buf;
+  return "unknown";
+}
+
+std::string kernel_release() {
+  struct utsname u {};
+  if (uname(&u) == 0)
+    return u.release;
   return "unknown";
 }
 

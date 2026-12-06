@@ -39,6 +39,7 @@ public:
     return "local host access (no adapter needed)";
   }
   bool needs_target() const override { return false; }
+  bool uses_adapter() const override { return false; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     (void)ctx;
@@ -108,6 +109,14 @@ public:
     r.summary = findings == 0
                     ? "No local Bluetooth escalation path found"
                     : std::to_string(findings) + " local escalation finding(s)";
+    r.conclude(findings == 0
+                   ? Verdict::NotVulnerable
+                   : Verdict::Vulnerable,
+               findings == 0
+                   ? "no readable key store, writable policy or unsafe group "
+                     "membership was found"
+                   : std::to_string(findings) +
+                         " permission/policy condition(s) enable escalation");
 
     r.advise("Keep /var/lib/bluetooth 0700 root:root; a readable key store "
              "allows impersonation of bonded devices without breaking pairing");

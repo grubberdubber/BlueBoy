@@ -1,4 +1,7 @@
 #include "core/lab.h"
+#include "core/roe.h"
+
+#include <algorithm>
 
 namespace blueboy {
 
@@ -22,6 +25,23 @@ std::string lab_denial_reason(LabDecision decision) {
     break;
   }
   return {};
+}
+
+ContainmentCount
+classify_containment(const std::vector<std::string> &addresses,
+                     const std::vector<std::string> &allowlist) {
+  ContainmentCount out;
+  for (const auto &addr : addresses) {
+    const bool known =
+        std::any_of(allowlist.begin(), allowlist.end(), [&](const auto &pat) {
+          return Scope::glob_match(pat, addr);
+        });
+    if (known)
+      ++out.allowed;
+    else
+      ++out.foreign;
+  }
+  return out;
 }
 
 } // namespace blueboy

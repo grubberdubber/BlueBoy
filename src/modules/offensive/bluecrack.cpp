@@ -34,6 +34,8 @@ public:
     const std::string capture = ctx.config->get("bluecrack", "capture", "");
     if (capture.empty()) {
       r.summary = "No pairing capture configured";
+      r.conclude(Verdict::Inconclusive,
+                 "no captured pairing exchange to analyse");
       r.add("Set [bluecrack] capture = /path/to/pairing.pcap");
       r.advise("Capture the pairing exchange with 'btmon -w pairing.log' or "
                "hcidump, then convert it to pcap for crackle");
@@ -66,6 +68,8 @@ public:
         argv.insert(argv.end(), {"-w", words});
     } else {
       r.summary = "Neither crackle nor btcrack is installed";
+      r.conclude(Verdict::Inconclusive,
+                 "the recovery tool is missing, so the capture was not tested");
       r.add("Install crackle (AUR/git) or btcrack to run the recovery");
       r.advise("Without a capture and a recovery tool the PIN cannot be "
                "recovered; there is no safe shortcut");
@@ -87,6 +91,11 @@ public:
     r.success = tr.exit_code == 0;
     r.summary = r.success ? tool + " completed its analysis"
                           : tool + " did not complete";
+    r.conclude(r.success ? Verdict::Vulnerable : Verdict::Inconclusive,
+               r.success ? "the captured pairing exchange yielded its legacy "
+                           "PIN/key material"
+                         : "the tool could not recover material from this "
+                           "capture");
 
     if (tr.exit_code == -2)
       r.add("The tool hit the time limit and was killed");

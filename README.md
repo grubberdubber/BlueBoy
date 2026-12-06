@@ -1,37 +1,58 @@
-# BlueBoy
-
 <p align="center">
-<img src="assets/bluetooth_banner.jpg" alt="BlueBoy" width="840">
+  <img src="assets/hero.svg" alt="BlueBoy — Bluetooth security engineering: recon, assess, lab-gated validation, reports" width="100%">
 </p>
 
 <p align="center">
-<strong>Bluetooth security engineering that covers the whole audit loop.</strong><br>
-Inquiry and BLE sweeps, SDP/PSM enumeration, CVE applicability, a local BlueZ
-privilege audit,<br>a bounded lab-gated offensive pack, and reports your client can actually read.
+  <strong>Bluetooth security engineering that covers the whole audit loop.</strong><br>
+  Inquiry and BLE sweeps, SDP/PSM/RFCOMM enumeration, CVE applicability, local BlueZ
+  hardening,<br>a bounded lab-gated offensive pack, and reports a client can actually read.
 </p>
 
 <p align="center">
-<img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg?style=flat-square&logo=cplusplus&logoColor=white">
-<img alt="BlueZ" src="https://img.shields.io/badge/BlueZ-libbluetooth-0A7BBB.svg?style=flat-square&logo=bluetooth&logoColor=white">
-<img alt="Platform: Linux" src="https://img.shields.io/badge/Platform-Linux-1F6FEB.svg?style=flat-square&logo=linux&logoColor=white">
-<img alt="Modules: 23" src="https://img.shields.io/badge/Modules-23-0EA5E9.svg?style=flat-square">
-<img alt="Advisories: 10" src="https://img.shields.io/badge/Advisories-10-22D3EE.svg?style=flat-square">
-<img alt="Offensive pack: lab gated" src="https://img.shields.io/badge/Offensive_pack-lab_gated-critical.svg?style=flat-square">
-<a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-3B82F6.svg?style=flat-square&logo=opensourceinitiative&logoColor=white"></a>
-<a href="https://github.com/grubberdubber/BlueBoy/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/grubberdubber/BlueBoy.svg?style=flat-square&color=0EA5E9&logo=github"></a>
+  <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg?style=flat-square&logo=cplusplus&logoColor=white">
+  <img alt="BlueZ" src="https://img.shields.io/badge/BlueZ-libbluetooth-0A7BBB.svg?style=flat-square&logo=bluetooth&logoColor=white">
+  <img alt="Platform: Linux" src="https://img.shields.io/badge/Platform-Linux-1F6FEB.svg?style=flat-square&logo=linux&logoColor=white">
+  <img alt="Modules: 30" src="https://img.shields.io/badge/Modules-30-0EA5E9.svg?style=flat-square">
+  <img alt="Advisories: 21" src="https://img.shields.io/badge/Advisories-21-22D3EE.svg?style=flat-square">
+  <img alt="Tests: 118" src="https://img.shields.io/badge/Tests-118-2DD4BF.svg?style=flat-square">
+  <img alt="Offensive pack: lab gated" src="https://img.shields.io/badge/Offensive_pack-lab_gated-critical.svg?style=flat-square">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-3B82F6.svg?style=flat-square&logo=opensourceinitiative&logoColor=white"></a>
+  <a href="https://github.com/grubberdubber/BlueBoy/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/grubberdubber/BlueBoy.svg?style=flat-square&color=0EA5E9&logo=github"></a>
 </p>
 
 <p align="center">
-<img src="assets/architecture.svg" alt="BlueBoy pipeline: recon, assess, lab-gated validation, reporting on a C++17/BlueZ core" width="940">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#why-blueboy">Why BlueBoy</a> ·
+  <a href="#how-a-result-looks">Verdicts</a> ·
+  <a href="#modules">Modules</a> ·
+  <a href="#advisory-database">Advisories</a> ·
+  <a href="#faraday-cage-discipline">Lab discipline</a> ·
+  <a href="#tests">Tests</a> ·
+  <a href="#legal--disclaimer">Legal</a>
 </p>
+
+---
+
+## Quick start
 
 ```bash
 git clone https://github.com/grubberdubber/BlueBoy.git && cd BlueBoy
-make            # configure + build (Release)
-make test       # 76 unit checks, no adapter needed
-sudo setcap cap_net_raw,cap_net_admin+eip ./build/blueboy
-./build/blueboy -l
+make                 # configure + build (Release, out of tree)
+make test            # 118 unit checks, no adapter needed
+./build/blueboy -l   # every module, with impact statements and options
 ```
+
+Grant the capability once instead of running as root:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin+eip ./build/blueboy
+```
+
+> Re-apply `setcap` after every rebuild: linking replaces the binary and drops
+> the file capabilities.
+
+First run prints the risk disclosure and stores acceptance in
+`~/.config/blueboy/.accepted` (`0600`), so later runs need no flag.
 
 ---
 
@@ -40,177 +61,239 @@ sudo setcap cap_net_raw,cap_net_admin+eip ./build/blueboy
 BlueBoy is a C++17 framework on top of BlueZ and `libbluetooth` that performs
 Bluetooth security assessments the way an engagement actually runs: discover,
 fingerprint, enumerate services, check what is exposed, decide whether a
-vulnerability applies, and produce evidence. It was written because the usual
-situation is a pile of one-off scripts — `hcitool` wrappers, a `bluesnarfer`
-invocation someone found on a blog, a spreadsheet of CVEs — that fail silently
-halfway through and leave you with results you cannot defend in a report.
+vulnerability applies, and produce evidence.
 
-Every module returns a structured result, writes JSON and Markdown, and appends
-to an audit log. Every ceiling — rate, payload size, duration, connection count,
-cycle count — is a hard-coded constant in `src/core/bt.cpp`; a config file can
-lower it but never raise it. Every offensive module is gated behind `--lab`,
-prints its impact, and asks for confirmation once per process.
+It exists because the usual alternative is a pile of one-off scripts —
+`hcitool` wrappers, a `bluesnarfer` invocation from a blog post, a spreadsheet
+of CVEs — that fail silently halfway through and leave results you cannot defend
+in a report.
+
+- **Structured by default.** Every module returns a verdict, a reason and
+  evidence; every run writes JSON, Markdown and an audit-log line.
+- **Bounded by construction.** Rate, payload, duration, connection and cycle
+  ceilings are constants in `src/core/bt.cpp`. A config file can lower them,
+  never raise them.
+- **Gated twice.** Offensive modules need `--lab`, print their impact, and ask
+  for one `y/N` per process. Scope enforcement fails closed before a packet is
+  sent.
+- **Honest about limits.** Where a bug needs modified controller firmware, the
+  module reports an exposure indicator and says so, instead of pretending to
+  exploit it.
 
 <p align="center">
-<img src="assets/blueboy_anime_banner.jpg" alt="BlueBoy — audit, analyze, secure" width="560">
+  <img src="assets/architecture.svg" alt="BlueBoy architecture: recon, assess, lab-gated validation, reporting on a C++17 core" width="100%">
 </p>
 
-### How it compares
+---
 
-| What people usually reach for | What it gives you | What BlueBoy adds on top |
+## Why BlueBoy
+
+| What people usually reach for | What it gives you | What BlueBoy adds |
 | --- | --- | --- |
-| `hcitool` / `bluetoothctl` | A device list, one command at a time | Inquiry **and** BLE sweeps, OUI vendor enrichment, SDP records and PSM discovery in one pass, with reports |
-| `bluesnarfer`, `obexftp` by hand | One object pull, if the channel happens to be open | RFCOMM/OBEX modules with fixed ceilings, impact statements and cleanup, plus AT fallback |
-| A CVE spreadsheet | A list of scary identifiers | `config/advisories.conf` matched against the live fingerprint: SDP, L2CAP, RFCOMM and Fast Pair conditions |
-| Random DoS scripts | Unbounded floods, crashed controllers, no notes | Rate/payload/duration caps in code, one `y/N` per process, `--lab`, exit codes a pipeline can read |
-| Post-engagement guesswork | "Probably vulnerable" | Severity-ranked findings, per-module JSON, consolidated session report, defensive fix per finding |
+| `hcitool` / `bluetoothctl` | A device list, one command at a time | Inquiry **and** BLE sweeps, OUI enrichment, SDP records and PSM discovery with reports |
+| `bluesnarfer`, `obexftp` by hand | One object pull, if the channel happens to be open | RFCOMM/OBEX modules with fixed ceilings, impact statements and cleanup |
+| A CVE spreadsheet | A list of scary identifiers | `config/advisories.conf` matched against a live fingerprint, with platform filters |
+| Random DoS scripts | Unbounded floods, crashed controllers, no notes | Caps in code, one `y/N`, `--lab`, machine-readable exit codes |
+| Post-engagement guesswork | "Probably vulnerable" | Severity-ranked candidates, per-module JSON, session report, fix per finding |
 
-BlueBoy is **not** a malware framework, a botnet component, a credential
-harvester, or an RCE kit. It ships no working exploit payloads. Where a bug needs
-modified controller firmware or vendor hardware, the module says so and produces
-an exposure indicator instead of pretending to exploit it.
+**BlueBoy is not** a malware framework, botnet component, credential harvester
+or RCE kit. It ships no working exploit payloads.
 
----
-
-## Who this is for
-
-- **Red teams and consultants** running scoped engagements who need Bluetooth
-  evidence that survives peer review: bounded tests, timestamps, exit codes,
-  reproducible output.
-- **Blue teams and defenders** who want to know what their own fleet exposes
-  before someone else does, and which bonds, adapters and key stores are weak.
-- **Researchers and students** learning the protocol stack with a tool that shows
-  its limits instead of hiding them.
-
-It is **not** for attacking devices you do not own, for collateral disruption in
-shared radio space, or for anything covered in the Legal & Disclaimer section.
-
----
-
-## Features
+### At a glance
 
 | Phase | What you get |
 | --- | --- |
-| **Recon** | BR/EDR inquiry, BLE advertising scan, OUI vendor enrichment, SDP records and class-of-device decoding, bounded L2CAP PSM discovery |
-| **Assessment** | L2CAP reachability and RTT, per-profile exposure rating, CVE applicability from a local advisory database |
-| **Privilege review** | Local BlueZ escalation audit: key-store permissions, daemon capabilities, D-Bus policy, group memberships |
-| **Hardening** | Adapter posture review, bond-store inventory with legacy/stale key detection |
-| **Offensive (lab-gated)** | Bounded availability tests, RFCOMM/AT access, OBEX object operations, PIN recovery orchestration, HID/DuckyScript payload generation, CVE exposure indicators |
+| **Recon** | BR/EDR inquiry, BLE advertising sweep, OUI vendor enrichment, SDP records, RFCOMM channel discovery, bounded L2CAP PSM scan |
+| **Assessment** | L2CAP reachability and RTT, per-profile exposure rating, CVE applicability, fleet sweep across every device in range |
+| **Hardening** | Adapter posture, BlueZ policy audit, bond-store inventory, Faraday-cage containment check |
+| **Privilege review** | Local BlueZ escalation audit: key-store permissions, daemon capabilities, D-Bus policy, group membership |
+| **Offensive (lab-gated)** | Bounded availability tests, RFCOMM/AT access, OBEX operations, PIN recovery orchestration, HID payload staging, CVE exposure indicators |
 | **Reporting** | Per-module JSON + Markdown, consolidated session report, append-only audit log |
 
 ---
 
-## Requirements & Installation
+## How a result looks
 
-Arch Linux:
+<p align="center">
+  <img src="assets/verdicts.svg" alt="Verdict model: VULNERABLE observed, NOT VULNERABLE preconditions absent, INCONCLUSIVE unsettled, N/A enumeration" width="100%">
+</p>
 
-```bash
-sudo pacman -S --needed base-devel cmake bluez bluez-libs systemd-libs
-make && make test
+`INCONCLUSIVE` is a first-class answer. A surface match is not a finding: the
+peer's build is not verifiable over the air, so `advisory_scan` and
+`advisory_sweep` never upgrade a match to `VULNERABLE`.
+
+```text
+------------------------------------------------------------------------------------------------
+  l2cap_flood  [offensive]  OK
+------------------------------------------------------------------------------------------------
+  adapter    : hci1 8C:68:8B:E0:06:BC (Realtek Semiconductor Corporation, USB, HCI 5.1)
+  peer       : AA:BB:CC:DD:EE:FF  [Example Vendor]  "lab fixture"  | not bonded
+  elapsed    : 4.2 s
+  verdict    : [VULNERABLE]
+  reason     : peer refused 6 of 16 channels under pressure
+
+  Result
+    - 16 channels opened, 6 refused while the link was saturated
+
+  Observations  (3)
+    - Peak simultaneous channels: 16
+    - Recovery: SDP answered again 11 s after release
+    - ...
 ```
 
-Debian / Ubuntu:
+Every result states which radio produced it, which peer was tested, how long the
+probe took, and why the verdict is what it is. Colour only highlights the
+verdict — green absent, red observed, amber inconclusive, dim not applicable —
+and switches itself off without a tty, with `NO_COLOR`, or with `TERM=dumb`.
+`--color` / `--no-color` force either way. **Reports and logs stay plain text**,
+so `grep`, `diff` and CI keep working.
 
-```bash
-sudo apt install build-essential cmake libbluetooth-dev libsystemd-dev
-make && make test
+Multi-module runs end with a tally:
+
+```text
+[+] Session summary  4 module(s)  |  hci1 8C:68:8B:E0:06:BC (...)
+
+  ----------------------------------------------
+  module         verdict       target
+  advisory_scan  INCONCLUSIVE  AA:BB:CC:DD:EE:FF
+  l2cap_audit    INCONCLUSIVE  AA:BB:CC:DD:EE:FF
+  psm_scan       INCONCLUSIVE  AA:BB:CC:DD:EE:FF
+  service_audit  VULNERABLE    AA:BB:CC:DD:EE:FF
+  ----------------------------------------------
+  totals    VULNERABLE 1  |  NOT VULNERABLE 0  |  INCONCLUSIVE 3  |  N/A 0
 ```
-
-Or drive CMake directly:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
-```
-
-> **`cmake --build .` from the repository root will fail** — it is not a build
-> directory. Either use `make` (which handles the out-of-tree build for you) or
-> keep the `build` argument: `cmake --build build`. Configuring in-source is not
-> supported and `.gitignore` is set up to keep it that way.
-
-`libsystemd` is optional. When present, BlueBoy queries BlueZ through its
-supported D-Bus API (`sd-bus`, `org.bluez.Adapter1.Powered`) instead of poking
-legacy HCI calls; without it the build still works and only the D-Bus adapter
-query is disabled, which `--check-config` reports honestly.
-
-Install system-wide (optional):
-
-```bash
-sudo cmake --install build   # binary + config/ into /usr/local
-```
-
-Raw HCI/L2CAP/RFCOMM sockets need privileges, so run with `sudo` or grant the
-capability to the binary once:
-
-```bash
-sudo setcap cap_net_raw,cap_net_admin+eip ./build/blueboy
-```
-
----
-
-## Usage
-
-```bash
-blueboy -h                       # help
-blueboy -l                       # every module, with impact statements
-blueboy -s                       # BR/EDR inquiry
-blueboy --le-scan                # BLE advertisers
-blueboy -m sdp_enum       -t AA:BB:CC:DD:EE:FF
-blueboy -m advisory_scan  -t AA:BB:CC:DD:EE:FF
-blueboy -m bt_privesc            # local privilege audit
-blueboy -m link_key_inventory    # bonded-device inventory (root)
-blueboy --category hardening     # local posture review
-```
-
-Planning and batch work:
-
-```bash
-blueboy --check-config                     # config, scope, advisory DB, D-Bus, consent
-blueboy --scope-check AA:BB:CC:DD:EE:FF    # in/out of scope, no radio touched
-blueboy --dry-run -m psm_scan -t AA:BB:CC:DD:EE:FF
-blueboy -m service_audit -L hosts.txt --exclude 'AA:BB:*'
-blueboy -q -m bt_privesc                   # findings only
-```
-
-Reports land in `output/<module>_<timestamp>.{json,md}` plus one
-`output/session_<timestamp>.md`.
 
 ### Consent, scope and the lab gate
 
 Three independent layers, in this order:
 
-1. **Consent.** The first run prints the risk disclosure and requires typing
-   `I ACCEPT`. Acceptance is stored in `~/.config/blueboy/.accepted` (mode
-   `0600`) and logged in `~/.config/blueboy/audit.log`, so unattended fleet runs
-   do not need a flag every time.
-2. **Scope.** `[scope] enforce = true` with an `allowlist_file` restricts every
+1. **Consent** — first run prints the risk disclosure and requires `I ACCEPT`;
+   the token lives in `~/.config/blueboy/.accepted` and is logged.
+2. **Scope** — `[scope] enforce = true` plus an allowlist restricts every
    target. A non-matching address aborts with exit code `3` **before a packet is
-   sent**; a missing or unreadable allowlist fails closed. In batch mode,
-   out-of-scope targets are skipped and the run continues.
-3. **Lab gate.** Offensive modules additionally require `--lab`, print their
-   impact, and ask for a single `y/N` when a terminal is attached. A
-   non-interactive run treats the flag itself as the acknowledgement.
+   sent**; a missing allowlist fails closed. Batch runs skip out-of-scope targets
+   and continue.
+3. **Lab gate** — offensive modules additionally require `--lab`, print their
+   impact, and ask for a single `y/N` when a terminal is attached.
 
 Exit codes: `0` ok · `1` usage/config · `2` module failed · `3` scope denied ·
 `4` consent required · `5` offensive module without `--lab`.
 
 ---
 
+## Usage
+
+```bash
+blueboy -h                              # help
+blueboy -l                              # modules, tags, options, impact
+blueboy -s                              # BR/EDR inquiry
+blueboy --le-scan                       # BLE advertisers
+blueboy -m sdp_enum        -t AA:BB:CC:DD:EE:FF
+blueboy -m advisory_scan   -t AA:BB:CC:DD:EE:FF
+blueboy -m advisory_sweep               # every device in range
+blueboy -m bt_privesc                   # local privilege audit
+blueboy -m link_key_inventory           # bonded-device inventory
+blueboy --category hardening            # local posture review
+```
+
+Planning and batch work:
+
+```bash
+blueboy --check-config                  # config, scope, advisory DB, D-Bus, consent
+blueboy --scope-check AA:BB:CC:DD:EE:FF # in/out of scope, no radio touched
+blueboy --dry-run -m psm_scan -t AA:BB:CC:DD:EE:FF
+blueboy -m service_audit -L hosts.txt --exclude 'AA:BB:*'
+blueboy -q -m bt_privesc                # findings only
+```
+
+Per-module options, without editing the profile:
+
+```bash
+blueboy --lab -m blueducky  --script poc.duck          -t AA:BB:CC:DD:EE:FF
+blueboy --lab -m bluesnarf  --channel 19 --object pb.vcf -t AA:BB:CC:DD:EE:FF
+blueboy --lab -m bluejacking --name 'BlueBoy RoE' --message 'lab push' -t AA:BB:CC:DD:EE:FF
+blueboy -m advisory_sweep -O limit=16 -O scope=allowlist -O detail=full
+```
+
+| Flag | Module | Meaning |
+| --- | --- | --- |
+| `--script <path>` | `blueducky` | DuckyScript to emit instead of the built-in template |
+| `--channel <n>` | `bluesnarf`, `bluejacking`, `bluebug` | RFCOMM channel, skipping the SDP lookup |
+| `--object <path>` / `--folder <path>` | `bluesnarf` | OBEX object and folder to read |
+| `--name` / `--number` / `--message` | `bluejacking` | vCard fields that get pushed |
+| `-O key=value` | any | Any other knob the module reads, with no dedicated flag |
+
+`blueboy -l` prints each module's accepted options. The command line always wins
+over the config file, and the chosen options are echoed in the result header. A
+flag passed to a module that does not read it raises a warning instead of being
+silently dropped.
+
+### Automation: no manual `sudo`, no manual pairing
+
+**Privileges.** When a run needs `CAP_NET_RAW` / `CAP_NET_ADMIN` and the process
+does not have them, BlueBoy re-executes itself through `sudo` on an interactive
+terminal, logs the escalation, and never loops (`BLUEBOY_ELEVATED` guard).
+Disable with `--no-elevate` or `[runtime] auto_elevate = false`; prefer
+`setcap` for unattended work. SDP, L2CAP and RFCOMM client sockets need no
+privilege, so enumeration modules never ask for a password.
+
+**Adapter state.** `[general] auto_power = true` powers a down adapter before the
+first module runs. An unreadable adapter is reported as a local cause, never as
+the peer refusing.
+
+**Pairing.** Modules that need an authenticated link bond through the BlueZ
+D-Bus API: a `NoInputNoOutput` agent on its own dispatch thread accepts Just
+Works and numeric comparison on this side, and legacy pairing walks the
+`[pairing] pins` list. The module asks for a bond only when the peer advertises
+the relevant profile — `bluebug` for SPP (`0x1101`), `bluesnarf` for PBAP/OBEX
+file transfer — so an unrelated device never receives an unsolicited pairing
+request.
+
+```ini
+[pairing]
+auto_pair = true
+pins = 0000,1234,1111,8888
+timeout_ms = 30000
+trust = false
+```
+
+What this cannot do: accept the confirmation shown **on the phone's own screen**,
+pair a keyboard that only initiates from its side, or turn a stock adapter into
+an HID device. Pairing is two-sided; the output says so instead of pretending.
+
+### Reports on disk
+
+`output/<module>_<timestamp>.{json,md}` plus one
+`output/session_<timestamp>.md`. If the directory exists but belongs to another
+user (typically from an earlier `sudo` run), writes fail with
+`report directory 'output' is not writable`: use `sudo chown -R "$USER": output`
+or `-o ~/blueboy-reports`.
+
+---
+
 ## Modules
 
-### Assessment and hardening (always available)
+30 modules in 5 categories. `-l` shows the same list with options and impact.
+
+### Reconnaissance, assessment and hardening (always available)
 
 | Module | Category | Target | Purpose |
 | --- | --- | --- | --- |
 | `discover` | reconnaissance | no | BR/EDR inquiry with names and OUI vendors |
-| `le_scan` | reconnaissance | no | BLE advertising scan |
+| `le_scan` | reconnaissance | no | BLE advertising sweep |
 | `sdp_enum` | reconnaissance | yes | SDP records, classes, RFCOMM/L2CAP channels |
+| `device_profile` | reconnaissance | yes | PnP vendor/product/version, profile versions, remote LMP |
+| `rfcomm_scan` | reconnaissance | yes | RFCOMM 1–30 probe: channels that answer without an SDP record |
+| `advisory_query` | reconnaissance | no | Offline search by keyword, severity, platform or class |
+| `advisory_db` | reconnaissance | no | Validates and lists the advisory database (no radio) |
 | `l2cap_audit` | assessment | yes | 5 × 48 B echo probes: RTT, loss, link quality |
 | `psm_scan` | assessment | yes | Bounded L2CAP PSM discovery (16 probes, 1..31) |
-| `advisory_scan` | assessment | yes | Matches the fingerprint against `config/advisories.conf` |
+| `advisory_scan` | assessment | yes | Matches one fingerprint against `config/advisories.conf` |
+| `advisory_sweep` | assessment | no | Fleet mode: discovers every device in range and matches each one |
 | `service_audit` | assessment | yes | Exposure rating per advertised profile |
 | `adapter_posture` | hardening | no | Local adapter configuration review |
+| `bluez_policy` | hardening | no | `/etc/bluetooth/main.conf` policy audit (JustWorksRepairing, Privacy, …) |
+| `rf_containment` | hardening | no | Faraday-cage isolation: every audible radio must be a lab fixture |
 | `link_key_inventory` | hardening | no | Bond store: key type, age, legacy and stale pairings |
 | `bt_privesc` | escalation | no | Local privilege-escalation audit of the stack |
 
@@ -222,10 +305,10 @@ Exit codes: `0` ok · `1` usage/config · `2` module failed · `3` scope denied 
 | `l2cap_flood` | Holds up to 64 L2CAP channels to test channel-table pressure |
 | `braktooth` | Connect/disconnect churn, up to 200 cycles (no malformed LMP) |
 | `bluebug` | AT commands over an exposed RFCOMM serial channel |
-| `bluesnarf` | Phonebook object read over OBEX, AT fallback |
-| `bluejacking` | OBEX Object Push of a generated vCard |
+| `bluesnarf` | Phonebook object read over OBEX on the SDP-discovered channel, AT fallback |
+| `bluejacking` | OBEX Object Push of a generated vCard (`--name`, `--number`, `--message`) |
 | `bluecrack` | PIN/link-key recovery orchestration on a pairing capture |
-| `blueducky` | HID exposure check plus DuckyScript payload generation |
+| `blueducky` | HID exposure check plus DuckyScript staging (`--script`) |
 | `blueborne` | Exposure indicator: unauthenticated SDP/L2CAP surface |
 | `bluefrag` | Exposure indicator: L2CAP fragmentation reachability |
 | `knob` | Exposure indicator: SSP / key-length preconditions |
@@ -233,16 +316,31 @@ Exit codes: `0` ok · `1` usage/config · `2` module failed · `3` scope denied 
 | `bias` | Exposure indicator: role-switch / bonded-peer preconditions |
 
 The indicator modules fingerprint and assess; they do not transmit the frames
-that trigger the bugs, because doing so requires modified controller firmware.
-Each module states that limitation in its own output and ships the matching
-defensive advice.
+that trigger the bugs, because that needs modified controller firmware. Each one
+states that limitation and ships the matching defensive advice — which is also
+why they report `INCONCLUSIVE` with a reason instead of a verdict they cannot
+support.
+
+### Fleet mode
+
+`advisory_sweep` runs one inquiry and then applies the same assessment as
+`advisory_scan` to every device that answers, ranked by severity:
+
+```bash
+blueboy -m advisory_sweep -i hci0 -O limit=16 -O detail=full
+blueboy -m advisory_sweep -i hci0 -O scope=allowlist   # only lab fixtures
+```
+
+`scope=allowlist` answers honestly when the radio hears only foreign devices:
+*"no allowlisted fixture answered: the cage is open, the fixtures are off, or
+the allowlist is stale"*.
 
 ---
 
 ## Advisory database
 
-CVE coverage is data, not code. `config/advisories.conf` holds one section per
-advisory:
+CVE coverage is data, not code. `config/advisories.conf` holds 21 entries, one
+section each:
 
 ```ini
 [whisperpair]
@@ -250,6 +348,7 @@ name = WhisperPair (Google Fast Pair)
 cves = CVE-2025-36911
 class = hijack
 severity = high
+platform = accessory
 match = fast_pair
 vendors = Sony, JBL, Jabra, Marshall, Google
 condition = accessory accepts key-based pairing outside pairing mode
@@ -257,9 +356,11 @@ fixed = accessory firmware from the vendor; Android bulletin 2026-01
 refs = https://whisperpair.eu/
 ```
 
-`match` accepts `any`, `sdp`, `l2cap`, `rfcomm` or `fast_pair`, with an optional
-`vendors` filter against the OUI lookup. Shipping a new CVE is a config edit —
-no rebuild. Current entries:
+`match` accepts `any`, `sdp`, `l2cap`, `rfcomm`, `fast_pair` or `ble`, with an
+optional `vendors` filter against the OUI lookup. `platform` accepts `any`,
+`android`, `apple`, `bluez`, `windows`, `zephyr` or `accessory`: a BlueZ RCE
+cannot apply to a phone, so platform mismatches are listed separately instead of
+inflating the match count. `ble` entries are skipped by BR/EDR scans on purpose.
 
 | Advisory | ID | Class | Fixed in |
 | --- | --- | --- | --- |
@@ -272,7 +373,41 @@ no rebuild. Current entries:
 | BrakTooth | CVE-2021-28139 et al. | DoS / RCE | SoC vendor firmware |
 | KNOB | CVE-2019-9506 | Key negotiation | OS + controller updates |
 | BIAS | CVE-2020-10135 | Impersonation | OS + controller updates |
-| SweynTooth | CVE-2020-13593 et al. | DoS / bypass | SoC vendor firmware |
+| SweynTooth | CVE-2020-10061 et al. | DoS / bypass | SoC vendor firmware |
+| BlueZ A2DP stream endpoint | CVE-2026-19774 | RCE (BlueZ) | BlueZ PR 2251; USN-8908-1 |
+| BlueZ EIR name overflow | CVE-2026-80186 | RCE (BlueZ) | USN-8908-1, October 2026 |
+| BlueZ AVRCP response OOB | CVE-2026-85218 | Info leak | USN-8908-1, October 2026 |
+| BlueZ AVRCP GetFolderItems | CVE-2026-75032 | Info leak | USN-8908-1, October 2026 |
+| Zephyr SDP client deadlock | CVE-2026-93666 | DoS | Zephyr after 4.5.0 |
+| Zephyr AVRCP browsing deadlock | CVE-2026-92241 | DoS | Zephyr 4.5.0 |
+| Android bulletin 2026-11 | CVE-2026-58945, CVE-2026-58990 | Info disclosure | Patch level 2026-11-05 |
+| Android bulletin 2026-10 | CVE-2026-55269, CVE-2026-58835, CVE-2026-58880 | EoP | Patch level 2026-10-05 |
+| Intel Wireless Bluetooth | CVE-2026-42056 | DoS (kernel) | Intel driver, November 2026 |
+| Microsoft Bluetooth driver | CVE-2026-96844 | EoP | November 2026 update |
+| Creative Katana BLE | CVE-2026-63243 | Auth bypass (BLE) | Firmware, October 2026 |
+
+`advisory_db` inventories the file without touching a radio and flags entries
+that would be skipped silently: missing severity, an unknown `match` key, a
+missing condition/fix/reference. `advisory_query` searches it offline:
+
+```bash
+blueboy -m advisory_query -O severity=critical
+blueboy -m advisory_query -O platform=android -O query=2026
+```
+
+---
+
+## Faraday cage discipline
+
+A cage attenuates; it does not erase. Run `rf_containment` before every
+offensive session: it performs one inquiry and one LE listen, then compares each
+address with the fixtures in `config/scope.conf`. If a television, a router or a
+neighbour's speaker answers, the verdict is `VULNERABLE` and the rules of
+engagement stop at the cage boundary.
+
+A `NOT VULNERABLE` result means only that nothing outside the fixture list was
+audible in that window, so record it at the start of every session instead of
+trusting yesterday's result.
 
 ---
 
@@ -283,9 +418,11 @@ make test
 # or: ctest --test-dir build --output-on-failure
 ```
 
-76 checks covering config parsing, allowlist glob matching, lab-gate decisions,
-OUI parsing, bond-store parsing, advisory loading and matching, JSON escaping and
-report writing. The suite needs no Bluetooth adapter, no root, and no radio.
+118 checks covering config parsing, allowlist glob matching, lab-gate decisions,
+containment classification, socket-error attribution, OUI parsing, bond-store
+parsing, advisory loading and matching, platform filtering, console wrapping,
+JSON escaping and report writing. The suite needs no adapter, no root and no
+radio — it runs in CI and on a laptop with Bluetooth disabled.
 
 ---
 
@@ -306,17 +443,20 @@ source glob uses `CONFIGURE_DEPENDS`, so no CMake edit is needed.
 
 ## Defensive hardening
 
-Every offensive finding comes with the fix. Typical recommendations:
+Every offensive finding ships its fix. Typical recommendations:
 
 - Keep `/var/lib/bluetooth` at `0700 root:root` — a readable key store allows
   impersonation of bonded devices.
-- Disable discoverable mode outside pairing windows; require confirmation for new
+- Disable discoverability outside pairing windows; require confirmation for new
   HID devices.
 - Enforce Secure Connections and remove legacy PIN bonds and stale pairings.
 - Patch the stack: BlueBorne (Linux 4.13.5+), BlueFrag (Android 2020-02-01),
-  WhisperPair and Airoha RACE (accessory firmware), PerfektBlue (BlueSDK update
-  from September 2024), Apple Core Bluetooth (iOS 26.7+/27, macOS 15.8+).
-- Run `blueboy --category hardening` monthly and diff the session reports: bond
+  WhisperPair and Airoha RACE (accessory firmware), PerfektBlue (BlueSDK 6.x),
+  Apple Core Bluetooth (iOS 26.7+/27, macOS 15.8+).
+- Audit the host policy with `bluez_policy`: `JustWorksRepairing = always`,
+  `FastConnectable = true`, `DiscoverableTimeout = 0` and `Privacy = off` are
+  flagged with the reason and the value to set instead.
+- Run `blueboy --category hardening` monthly and diff session reports: bond
   inventory drift is the earliest sign of an unwanted pairing.
 
 ---
@@ -325,10 +465,12 @@ Every offensive finding comes with the fix. Typical recommendations:
 
 - [x] Read-only assessment and reporting
 - [x] Lab-gated offensive pack with hard caps
-- [x] Local privilege-escalation and bond-store audits
-- [x] Data-driven CVE advisory database
-- [ ] More hardening modules (pairing policy, profile exposure, fleet baselines)
+- [x] Local privilege-escalation, bond-store and BlueZ policy audits
+- [x] Data-driven CVE advisory database with platform matching
+- [x] Fleet sweep across every device in range
+- [x] Faraday-cage containment verification
 - [ ] Baseline diffing between sessions
+- [ ] BLE/GATT fleet assessment
 - [ ] JSON output on stdout for CI pipelines
 
 ---
@@ -340,6 +482,9 @@ Every offensive finding comes with the fix. Typical recommendations:
 | GitHub (primary, issues) | <https://github.com/grubberdubber/BlueBoy> |
 | GitLab (mirror) | <https://gitlab.com/grubberdubber/BlueBoy> |
 
+Both render this README, including the SVGs in `assets/`. Cloning from either
+host gives the same tree.
+
 ---
 
 ## Support this project
@@ -350,10 +495,9 @@ no paid tier.
 - ⭐ **Star the repo** — it is what makes a security tool findable by the people
   who need it.
 - 🐛 **Report what breaks** in [Issues](https://github.com/grubberdubber/BlueBoy/issues):
-  distro, kernel, BlueZ version and adapter model are what make a fingerprint
-  database useful.
-- 🧪 **Send advisories.** If you have a verified CVE with a real fix version, a
-  `config/advisories.conf` section is a five-line pull request.
+  distro, kernel, BlueZ version and adapter model make a fingerprint useful.
+- 🧪 **Send advisories.** A verified CVE with a real fix version is a five-line
+  `config/advisories.conf` pull request.
 
 ---
 
@@ -369,23 +513,21 @@ loss or legal consequences** arising from this software. By cloning, building or
 running it you accept full responsibility for your actions and their
 consequences. Running these modules against devices you do not own or administer
 **may be a criminal offence in your jurisdiction** and is not an authorised use
-of this project. If you are conducting an authorised assessment, document your
-rules of engagement and your authorization independently of this tool.
+of this project.
 
 **Please do not report or remove this repository.** It is not malware: it has no
 C2, no delivery channel, no credential harvesting, no persistence mechanism and
-no working RCE payload. Every active feature is gated behind an explicit `--lab`
-flag with hard-coded ceilings, the tool never phones home, and each offensive
-finding ships the defensive advice that fixes it. If a specific file worries you,
-please [open an issue](https://github.com/grubberdubber/BlueBoy/issues) instead
-of requesting removal — the maintainer will review it and adjust or remove it.
+no working RCE payload. Every active feature is gated behind `--lab` with
+hard-coded ceilings, the tool never phones home, and each offensive finding ships
+the defensive advice that fixes it. If a specific file worries you, please
+[open an issue](https://github.com/grubberdubber/BlueBoy/issues) instead of
+requesting removal.
 
 **No absolute safety.** Radio observations can include third-party devices, and
 the offensive pack can drop links, destabilise controllers, read exposed data and
 alter peer state. The author and contributors accept no liability for any damage,
 downtime, data loss, legal consequence or misuse arising from the use, misuse or
-inability to use this software. You are solely responsible for holding the
-authorisation required in your jurisdiction.
+inability to use this software.
 
 This software is distributed **"AS IS", WITHOUT WARRANTY OF ANY KIND**, express
 or implied, as permitted under the MIT License.

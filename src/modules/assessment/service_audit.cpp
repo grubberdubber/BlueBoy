@@ -33,6 +33,9 @@ const ExposureRule kRules[] = {
     {0x1113, 2,
      "SIM Access Server can expose SIM credentials; keep it disabled unless an "
      "approved automotive use case requires it"},
+    {0x112D, 3,
+     "SIM Access Server is reachable as a service class: any peer that gets "
+     "past the link key can read IMSI and SIM data; disable it on phones"},
     {0x1105, 2,
      "Keep OBEX Object Push behind a confirmation prompt so unsolicited files "
      "are never accepted silently"},
@@ -94,6 +97,8 @@ public:
 
     if (services.empty()) {
       r.summary = "Could not read the SDP database of " + ctx.target;
+      r.conclude(Verdict::Inconclusive,
+                 "SDP unreadable: exposure cannot be rated");
       if (!err.empty())
         r.add(err);
       r.advise("Confirm the peer is powered, in range and discoverable before "
@@ -147,8 +152,44 @@ public:
             << " high, " << medium << " medium, " << low << " low exposure";
     r.summary = summary.str();
 
+    // An advertised record is attack surface, not a confirmed flaw: nothing was
+    // contacted. Rating this Vulnerable made a phone that simply publishes PBAP
+    // look exploited, even when every OBEX attempt was refused.
+    if (high > 0)
+      r.conclude(Verdict::Inconclusive,
+                 std::to_string(high) +
+                     " high-exposure service class(es) advertised in SDP; "
+                     "exposure alone is not a confirmed vulnerability");
+    else if (medium > 0)
+      r.conclude(Verdict::Inconclusive,
+                 "medium-exposure services advertised; authentication was not "
+                 "exercised");
+    else
+      r.conclude(Verdict::NotVulnerable,
+                 "no high- or medium-exposure service class advertised");
+
+    std::vector<std::string> high_names;
+    for (const auto &[uuid, weight] : seen)
+      if (weight == 3)
+        high_names.push_back(bt::profile_name(uuid));
+    std::string highest;
+    for (const auto &n : high_names)
+      highest += (highest.empty() ? "" : ", ") + n;
+
+    const int score = high * 3 + medium * 2 + low;
+    r.add("Exposure score: " + std::to_string(score) + " (high " +
+          std::to_string(high) + "\u00d73, medium " + std::to_string(medium) +
+          "\u00d72, low " + std::to_string(low) + "\u00d71)");
+    if (!highest.empty())
+      r.add("Highest-exposure services: " + highest);
+    r.add("Distinct risky service classes: " + std::to_string(seen.size()));
+
     r.add("Assessment is based on advertised SDP records only; no service was "
           "contacted or exercised");
+    if (high > 0)
+      r.advise("Exercise every high-exposure record before rating it: bluesnarf "
+               "for PBAP/FTP, bluejacking for OPP. An advertisement that refuses "
+               "the OBEX connect is not a finding");
     for (const auto &a : advice)
       r.advise(a);
 

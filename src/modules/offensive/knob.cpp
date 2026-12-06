@@ -34,6 +34,12 @@ public:
     const bt::AdapterInfo ai = bt::adapter_info(ctx.iface);
     if (!ai.error.empty()) {
       r.summary = "Cannot read the local adapter: " + ai.error;
+      // Nothing about the peer was measured, and the reason is on this host.
+      // Leaving the verdict at N/A made a privileged-function failure look
+      // like "this issue does not apply".
+      r.conclude(Verdict::Inconclusive,
+                 "the local adapter is unreadable, so SSP and key-length "
+                 "preconditions are unknown (local cause)");
       r.advise("Run with CAP_NET_RAW and confirm the adapter is powered");
       return r;
     }
@@ -51,6 +57,10 @@ public:
     const std::string ver = offensive::remote_version(ctx.iface, ctx.target);
     if (!ver.empty())
       r.add("Remote LMP: " + ver);
+
+    r.conclude(Verdict::Inconclusive,
+               "the key-length downgrade is not attempted: it needs a "
+               "controller that lets the host rewrite LMP fields");
 
     r.add("KNOB affects the key-length field negotiated during SSP; it needs "
           "an attacker-controlled controller, not a host-side tool");

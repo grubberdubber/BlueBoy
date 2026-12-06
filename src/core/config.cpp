@@ -1,5 +1,6 @@
 #include "core/config.h"
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 
 namespace blueboy {
@@ -69,6 +70,32 @@ double Config::get_double(const std::string &s, const std::string &k,
 void Config::set(const std::string &s, const std::string &k,
                  const std::string &v) {
   data_[s][k] = v;
+}
+
+std::string Config::resolve_asset_path(const std::string &value) const {
+  if (value.empty())
+    return value;
+
+  std::error_code ec;
+  const std::filesystem::path given(value);
+  if (given.is_absolute() || std::filesystem::exists(given, ec))
+    return value;
+
+  if (!path_.empty()) {
+    const std::filesystem::path dir =
+        std::filesystem::path(path_).parent_path();
+    const std::filesystem::path beside = dir / given;
+    if (std::filesystem::exists(beside, ec))
+      return beside.string();
+
+    // Packaged layout: default.conf lives beside advisories.conf, but the
+    // shipped default.conf still says "config/advisories.conf". Try the bare
+    // file name in the config directory before giving up.
+    const std::filesystem::path by_name = dir / given.filename();
+    if (std::filesystem::exists(by_name, ec))
+      return by_name.string();
+  }
+  return value;
 }
 
 } // namespace blueboy

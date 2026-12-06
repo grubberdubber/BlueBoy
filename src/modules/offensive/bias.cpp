@@ -35,6 +35,9 @@ public:
     const bt::AdapterInfo ai = bt::adapter_info(ctx.iface);
     if (!ai.error.empty()) {
       r.summary = "Cannot read the local adapter: " + ai.error;
+      r.conclude(Verdict::Inconclusive,
+                 "the local adapter is unreadable, so the BIAS preconditions "
+                 "were not measured (local cause)");
       r.advise("Run with CAP_NET_RAW and confirm the adapter is powered");
       return r;
     }
@@ -48,6 +51,10 @@ public:
       return s.str();
     }());
     r.add("SSP: " + std::string(ai.secure_simple_pairing ? "enabled" : "disabled"));
+    r.conclude(Verdict::Inconclusive,
+               "preconditions recorded only: impersonation needs a captured "
+               "key and a BD_ADDR-spoofing controller");
+
     r.add("BIAS needs a captured link key, a BD_ADDR-spoofing controller and a "
           "peer willing to switch roles after authentication");
 

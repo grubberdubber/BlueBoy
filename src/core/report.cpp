@@ -1,13 +1,17 @@
 #include "core/report.h"
+#include "core/logger.h"
 #include "core/roe.h"
 #include "core/version.h"
 
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <unistd.h>
 
 namespace blueboy {
 
@@ -98,7 +102,16 @@ bool ReportWriter::ensure_dir(std::string &err) const {
   std::error_code ec;
   std::filesystem::create_directories(dir_, ec);
   if (ec) {
-    err = "cannot create output directory '" + dir_ + "': " + ec.message();
+    err = "cannot create report directory '" + dir_ + "': " + ec.message();
+    last_error_ = err;
+    return false;
+  }
+  // An existing directory owned by another user (e.g. a previous sudo run)
+  // passes create_directories without error, then every write fails silently.
+  if (::access(dir_.c_str(), W_OK) != 0) {
+    err = "report directory '" + dir_ + "' is not writable: " +
+          std::strerror(errno) + " - change its owner (chown) or pass -o <dir>";
+    last_error_ = err;
     return false;
   }
   return true;
@@ -114,8 +127,10 @@ bool ReportWriter::write_module(const ReportEntry &e) {
       dir_ + "/" + sanitize_filename(e.module) + "_" + e.timestamp;
 
   std::ofstream js(base + ".json", std::ios::trunc);
-  if (!js.is_open())
+  if (!js.is_open()) {
+    last_error_ = "cannot open '" + base + ".json': " + std::strerror(errno);
     return false;
+  }
   js << "{\n"
      << "  \"tool\": \"" << kToolName << "\",\n"
      << "  \"version\": \"" << kVersion << "\",\n"
@@ -126,6 +141,13 @@ bool ReportWriter::write_module(const ReportEntry &e) {
      << "  \"cve\": \"" << json_escape(e.cve) << "\",\n"
      << "  \"target\": \"" << json_escape(e.target) << "\",\n"
      << "  \"success\": " << (e.success ? "true" : "false") << ",\n"
+     << "  \"iface\": \"" << json_escape(e.iface) << "\",\n"
+     << "  \"adapter\": \"" << json_escape(e.adapter) << "\",\n"
+     << "  \"verdict\": \"" << json_escape(e.verdict) << "\",\n"
+     << "  \"verdict_reason\": \"" << json_escape(e.verdict_reason)
+     << "\",\n"
+     << "  \"peer\": \"" << json_escape(e.peer) << "\",\n"
+     << "  \"duration_ms\": " << e.duration_ms << ",\n"
      << "  \"summary\": \"" << json_escape(e.summary) << "\",\n"
      << "  \"details\": " << json_string_array(e.details, "  ") << ",\n"
      << "  \"recommendations\": "
@@ -136,8 +158,14 @@ bool ReportWriter::write_module(const ReportEntry &e) {
   std::ofstream md(base + ".md", std::ios::trunc);
   if (md.is_open()) {
     md << "## " << e.module << " (" << e.category << ")\n\n"
+       << "- **Adapter:** "
+       << (e.adapter.empty() ? e.iface : e.adapter) << "\n"
        << "- **Target:** " << (e.target.empty() ? "(local)" : e.target) << "\n"
+       << "- **Peer:** " << (e.peer.empty() ? e.target : e.peer) << "\n"
+       << "- **Verdict:** " << e.verdict
+       << (e.verdict_reason.empty() ? "" : " - " + e.verdict_reason) << "\n"
        << "- **Status:** " << (e.success ? "ok" : "failed") << "\n"
+       << "- **Probe time:** " << e.duration_ms << " ms\n"
        << "- **CVE reference:** " << e.cve << "\n\n"
        << "### Summary\n\n" << e.summary << "\n";
     if (!e.details.empty()) {
@@ -159,13 +187,15 @@ bool ReportWriter::write_module(const ReportEntry &e) {
 }
 
 bool ReportWriter::write_session(const std::vector<ReportEntry> &entries,
-                                 const std::string &iface) {
+                                 const std::string &adapter) {
   if (entries.empty())
     return false;
 
   std::string err;
-  if (!ensure_dir(err))
+  if (!ensure_dir(err)) {
+    LOG_WARN(err);
     return false;
+  }
 
   const std::string base = dir_ + "/session_" + timestamp_compact();
   session_ = base + ".md";
@@ -179,8 +209,28 @@ bool ReportWriter::write_session(const std::vector<ReportEntry> &entries,
   md << "# " << kToolName << " Bluetooth assessment report\n\n"
      << "- **Generated:** " << timestamp_iso() << "\n"
      << "- **Operator:** " << current_user() << "@" << host_name() << "\n"
-     << "- **Adapter:** " << iface << "\n"
-     << "- **Modules executed:** " << entries.size() << "\n\n"
+     << "- **Kernel:** " << kernel_release() << "\n"
+     << "- **Adapter:** " << adapter << "\n"
+     << "- **Modules executed:** " << entries.size() << "\n\n";
+
+  int vulnerable = 0, not_vulnerable = 0, inconclusive = 0, not_applicable = 0;
+  for (const auto &e : entries) {
+    if (e.verdict == "VULNERABLE")
+      ++vulnerable;
+    else if (e.verdict == "NOT VULNERABLE")
+      ++not_vulnerable;
+    else if (e.verdict == "INCONCLUSIVE")
+      ++inconclusive;
+    else
+      ++not_applicable;
+  }
+  md << "### Verdict summary\n\n"
+     << "| Verdict | Modules |\n"
+     << "| :--- | ---: |\n"
+     << "| VULNERABLE | " << vulnerable << " |\n"
+     << "| NOT VULNERABLE | " << not_vulnerable << " |\n"
+     << "| INCONCLUSIVE | " << inconclusive << " |\n"
+     << "| N/A (enumeration) | " << not_applicable << " |\n\n"
      << "> This report documents observed configuration and exposure, plus the\n"
      << "> gated offensive modules that were run. Every step is bounded by hard\n"
      << "> caps in the core library. Validate findings against the signed\n"
@@ -188,8 +238,14 @@ bool ReportWriter::write_session(const std::vector<ReportEntry> &entries,
 
   for (const auto &e : entries) {
     md << "## " << e.module << " (" << e.category << ")\n\n"
+       << "- **Adapter:** "
+       << (e.adapter.empty() ? e.iface : e.adapter) << "\n"
        << "- **Target:** " << (e.target.empty() ? "(local)" : e.target) << "\n"
+       << "- **Peer:** " << (e.peer.empty() ? e.target : e.peer) << "\n"
+       << "- **Verdict:** " << e.verdict
+       << (e.verdict_reason.empty() ? "" : " - " + e.verdict_reason) << "\n"
        << "- **Status:** " << (e.success ? "ok" : "failed") << "\n"
+       << "- **Probe time:** " << e.duration_ms << " ms\n"
        << "- **Reference:** " << e.cve << "\n\n"
        << e.summary << "\n";
     if (!e.details.empty()) {

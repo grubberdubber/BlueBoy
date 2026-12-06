@@ -1,4 +1,5 @@
 #include "core/logger.h"
+#include "core/style.h"
 #include <chrono>
 #include <ctime>
 #include <iomanip>
@@ -55,11 +56,34 @@ void Logger::log(LogLevel lvl, const std::string &msg) {
   ts << std::put_time(&tm, "%Y-%m-%d %H:%M:%S") << '.' << std::setfill('0')
      << std::setw(3) << ms.count();
 
+  // The file always gets plain text: ANSI escapes in a log file or a report
+  // are noise for grep and diff. Only the console is styled.
   std::ostringstream line;
   line << "[" << ts.str() << "] [" << tag(lvl) << "] " << msg;
 
-  if (console_)
-    std::cout << line.str() << "\n" << std::flush;
+  if (console_) {
+    const std::string label = tag(lvl);
+    std::string coloured = label;
+    switch (lvl) {
+    case LogLevel::WARN:
+      coloured = style::yellow(label);
+      break;
+    case LogLevel::ERROR:
+    case LogLevel::FATAL:
+      coloured = style::red(label);
+      break;
+    case LogLevel::DEBUG:
+    case LogLevel::TRACE:
+      coloured = style::dim(label);
+      break;
+    case LogLevel::INFO:
+      coloured = style::cyan(label);
+      break;
+    }
+    std::cout << style::dim("[" + ts.str() + "]") << " [" << coloured << "] "
+              << msg << "\n"
+              << std::flush;
+  }
   if (file_.is_open())
     file_ << line.str() << "\n" << std::flush;
 }

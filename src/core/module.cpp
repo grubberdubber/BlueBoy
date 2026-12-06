@@ -4,6 +4,20 @@
 
 namespace blueboy {
 
+const char *verdict_label(Verdict v) {
+  switch (v) {
+  case Verdict::Vulnerable:
+    return "VULNERABLE";
+  case Verdict::NotVulnerable:
+    return "NOT VULNERABLE";
+  case Verdict::Inconclusive:
+    return "INCONCLUSIVE";
+  case Verdict::NotApplicable:
+  default:
+    return "N/A";
+  }
+}
+
 ModuleRegistry &ModuleRegistry::instance() {
   static ModuleRegistry r;
   return r;

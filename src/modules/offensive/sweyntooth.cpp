@@ -44,6 +44,10 @@ public:
     else
       r.add("hcitool unavailable or the peer refused the version request");
 
+    r.conclude(Verdict::Inconclusive,
+               "the BLE controller firmware cannot be verified over the air; "
+               "this is a fingerprint, not a trigger");
+
     r.add("SweynTooth is a BLE link-layer family: Nordic nRF, TI CC254x, "
           "Cypress, Dialog and Microchip parts are affected depending on "
           "firmware");

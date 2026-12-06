@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 250" width="1200" height="250" role="img" aria-labelledby="t d">
+  <title id="t">BlueBoy verdict model</title>
+  <desc id="d">Four verdicts: VULNERABLE means observed, NOT VULNERABLE means preconditions absent, INCONCLUSIVE means the evidence does not settle it, N/A means enumeration only.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#050a18"/>
+      <stop offset="1" stop-color="#071427"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="250" fill="url(#bg)"/>
+
+  <text x="48" y="44" class="mono" font-size="15" fill="#7dd3fc" letter-spacing="3">THE VERDICT IS PART OF THE EVIDENCE</text>
+  <text x="48" y="70" class="sans" font-size="14" fill="#8aa8c2">A match is surface; only an exercised weakness is a finding. "Inconclusive" is a real answer, not a failure.</text>
+
+  <!-- VULNERABLE -->
+  <g>
+    <rect x="48" y="96" width="264" height="118" rx="12" fill="#1a0d12" stroke="#7f1d1d"/>
+    <rect x="48" y="96" width="5" height="118" rx="2" fill="#ef4444"/>
+    <text x="72" y="128" class="mono" font-size="15" font-weight="700" fill="#fca5a5">VULNERABLE</text>
+    <text x="72" y="154" class="sans" font-size="13" fill="#d8c3c6">The weakness was exercised</text>
+    <text x="72" y="174" class="sans" font-size="13" fill="#d8c3c6">and observed: AT answered,</text>
+    <text x="72" y="194" class="sans" font-size="13" fill="#d8c3c6">channel refused, object read.</text>
+  </g>
+
+  <!-- NOT VULNERABLE -->
+  <g>
+    <rect x="336" y="96" width="264" height="118" rx="12" fill="#0b1a14" stroke="#14532d"/>
+    <rect x="336" y="96" width="5" height="118" rx="2" fill="#22c55e"/>
+    <text x="360" y="128" class="mono" font-size="15" font-weight="700" fill="#86efac">NOT VULNERABLE</text>
+    <text x="360" y="154" class="sans" font-size="13" fill="#c2d6c9">The preconditions are</text>
+    <text x="360" y="174" class="sans" font-size="13" fill="#c2d6c9">demonstrably absent: no SPP</text>
+    <text x="360" y="194" class="sans" font-size="13" fill="#c2d6c9">record, no HID, peer survived.</text>
+  </g>
+
+  <!-- INCONCLUSIVE -->
+  <g>
+    <rect x="624" y="96" width="264" height="118" rx="12" fill="#1b1508" stroke="#78350f"/>
+    <rect x="624" y="96" width="5" height="118" rx="2" fill="#f59e0b"/>
+    <text x="648" y="128" class="mono" font-size="15" font-weight="700" fill="#fcd34d">INCONCLUSIVE</text>
+    <text x="648" y="154" class="sans" font-size="13" fill="#d9cbb0">The evidence does not settle</text>
+    <text x="648" y="174" class="sans" font-size="13" fill="#d9cbb0">it: surface match, no build,</text>
+    <text x="648" y="194" class="sans" font-size="13" fill="#d9cbb0">peer unreachable, rig missing.</text>
+  </g>
+
+  <!-- N/A -->
+  <g>
+    <rect x="912" y="96" width="240" height="118" rx="12" fill="#0e131a" stroke="#334155"/>
+    <rect x="912" y="96" width="5" height="118" rx="2" fill="#64748b"/>
+    <text x="936" y="128" class="mono" font-size="15" font-weight="700" fill="#cbd5e1">N/A</text>
+    <text x="936" y="154" class="sans" font-size="13" fill="#9fb0c3">Enumeration and inventory:</text>
+    <text x="936" y="174" class="sans" font-size="13" fill="#9fb0c3">nothing is being rated, so no</text>
+    <text x="936" y="194" class="sans" font-size="13" fill="#9fb0c3">verdict is implied.</text>
+  </g>
+</svg>

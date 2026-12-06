@@ -23,6 +23,7 @@ public:
   }
   std::string requirements() const override { return "root or CAP_NET_RAW"; }
   bool needs_target() const override { return false; }
+  bool needs_raw_hci() const override { return true; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     ModuleResult r;
@@ -30,6 +31,8 @@ public:
     const bt::AdapterInfo info = bt::adapter_info(ctx.iface);
     if (!info.error.empty()) {
       r.summary = "Could not read adapter " + ctx.iface + ": " + info.error;
+      r.conclude(Verdict::Inconclusive,
+                 "the adapter could not be read, so posture is unknown");
       r.advise("Confirm the controller exists (hciconfig -a) and that you run "
                "with CAP_NET_RAW");
       return r;
@@ -90,6 +93,14 @@ public:
                     ? "No posture issues found on " + ctx.iface
                     : std::to_string(findings) + " posture issue(s) on " +
                           ctx.iface;
+    r.conclude(findings == 0
+                   ? Verdict::NotVulnerable
+                   : Verdict::Vulnerable,
+               findings == 0
+                   ? "the adapter is not discoverable and uses Secure Simple "
+                     "Pairing"
+                   : std::to_string(findings) +
+                         " hardening issue(s) on the local adapter");
     return r;
   }
 };

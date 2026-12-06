@@ -1,35 +1,36 @@
 #pragma once
 #include "core/bt.h"
 
+#include <chrono>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace blueboy::offensive {
 
-/// Query the peer's LMP version through hcitool when it is installed.
-/// Returns the raw informative line, or an empty string when unavailable.
+/// Query the peer's LMP/HCI version over a temporary ACL link. Shared with
+/// the reconnaissance modules so both paths report the same data.
 inline std::string remote_version(const std::string &iface,
                                   const std::string &addr) {
-  if (!bt::tool_exists("hcitool"))
-    return {};
+  return bt::remote_version(iface, addr);
+}
 
-  bt::ToolResult tr =
-      bt::run_tool({"hcitool", "-i", iface, "rversion", addr}, 8000);
-  if (tr.exit_code != 0)
-    return {};
+/// True when the peer still answers an SDP browse. Link-level stress modules
+/// use it as a before/after check: a refusal during the burst means pressure,
+/// while losing SDP entirely means the service became unavailable.
+inline bool answers_sdp(const std::string &addr) {
+  std::string err;
+  return !bt::sdp_services(addr, err).empty();
+}
 
-  std::istringstream in(tr.output);
-  std::string line;
-  while (std::getline(in, line)) {
-    const auto pos = line.find_first_not_of(" \t\r");
-    if (pos == std::string::npos)
-      continue;
-    line = line.substr(pos);
-    if (line.find("Requesting") != std::string::npos)
-      continue;
-    return line;
-  }
-  return {};
+/// Post-test reachability check. A single failed SDP browse already retries
+/// internally; one more round after a pause keeps a flaky link from being
+/// reported as a service outage caused by the test.
+inline bool still_alive(const std::string &addr) {
+  if (answers_sdp(addr))
+    return true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  return answers_sdp(addr);
 }
 
 /// True when the peer advertises a service whose 16-bit UUID matches `uuid16`.

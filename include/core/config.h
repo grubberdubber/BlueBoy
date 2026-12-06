@@ -21,6 +21,13 @@ public:
            const std::string &val);
   const std::string &path() const { return path_; }
 
+  /// Resolve an asset path from the config as if it were relative to the config
+  /// file itself. A packaged install at /usr/share/blueboy/default.conf says
+  /// "config/advisories.conf", which is wrong when the binary runs from /usr/bin.
+  /// A path that already exists relative to the cwd wins, so a source checkout
+  /// keeps working exactly as before.
+  std::string resolve_asset_path(const std::string &value) const;
+
 private:
   static std::string trim(const std::string &s);
   std::map<std::string, std::map<std::string, std::string>> data_;

@@ -1,16 +1,14 @@
 #include "core/advisories.h"
+#include "core/advisory_match.h"
 #include "core/bt.h"
 #include "core/config.h"
 #include "core/module.h"
-#include "core/oui.h"
 
 #include <string>
+#include <vector>
 
 namespace {
 using namespace blueboy;
-
-// Fast Pair advertises this 16-bit service UUID.
-constexpr uint16_t kFastPairUuid = 0xFE2C;
 
 class AdvisoryScan : public Module {
 public:
@@ -26,12 +24,13 @@ public:
   std::string requirements() const override {
     return "reachable peer; config/advisories.conf";
   }
+  bool needs_raw_hci() const override { return true; }
 
   ModuleResult run(const ModuleContext &ctx) override {
     ModuleResult r;
 
-    const std::string db = ctx.config->get("advisories", "file",
-                                           "config/advisories.conf");
+    const std::string db = ctx.config->resolve_asset_path(
+        ctx.config->get("advisories", "file", "config/advisories.conf"));
     std::string db_err;
     const auto advisories = load_advisories(db, db_err);
     if (advisories.empty()) {
@@ -47,64 +46,83 @@ public:
                "its advisory is silently missing from the report");
     }
 
-    // Fingerprint: what the peer exposes right now.
-    std::string sdp_err;
-    const auto services = bt::sdp_services(ctx.target, sdp_err);
-    const bt::PingStats echo = bt::l2ping(ctx.target, 32, 1, 1500);
+    const AdvisoryAssessment a =
+        assess_advisories(advisories, ctx.target);
 
-    bool rfcomm = false;
-    bool fast_pair = false;
-    for (const auto &s : services) {
-      if (s.rfcomm_channel >= 0)
-        rfcomm = true;
-      for (const uint16_t uuid : s.classes)
-        if (uuid == kFastPairUuid)
-          fast_pair = true;
-    }
+    r.add("Fingerprint: SDP=" + std::string(a.sdp ? "yes" : "no") +
+          " L2CAP=" + std::string(a.l2cap ? "yes" : "no") +
+          " RFCOMM=" + std::string(a.rfcomm ? "yes" : "no") +
+          " FastPair=" + std::string(a.fast_pair ? "yes" : "no"));
+    if (!a.vendor.empty())
+      r.add("Vendor (OUI): " + a.vendor);
 
-    const bool sdp = !services.empty();
-    const bool l2cap = echo.received > 0;
-    const bool reachable = sdp || l2cap;
-    const std::string vendor = oui::vendor_for(ctx.target);
-
-    r.add("Fingerprint: SDP=" + std::string(sdp ? "yes" : "no") +
-          " L2CAP=" + std::string(l2cap ? "yes" : "no") +
-          " RFCOMM=" + std::string(rfcomm ? "yes" : "no") +
-          " FastPair=" + std::string(fast_pair ? "yes" : "no"));
-    if (!vendor.empty())
-      r.add("Vendor (OUI): " + vendor);
-
-    if (!reachable) {
+    if (!a.reachable) {
       r.summary = "Peer not reachable; no advisory could be evaluated";
-      if (!sdp_err.empty())
-        r.add("SDP: " + sdp_err);
+      r.conclude(Verdict::Inconclusive,
+                 "peer did not answer: no advisory could be evaluated");
+      if (!a.sdp_error.empty())
+        r.add("SDP: " + a.sdp_error);
       r.advise("Check range, adapter power and CAP_NET_RAW before drawing "
                "conclusions from an empty result");
       return r;
     }
 
-    int applicable = 0;
-    for (const auto &a : advisories) {
-      if (!advisory_matches(a, sdp, l2cap, rfcomm, fast_pair, vendor))
-        continue;
-      ++applicable;
-      std::string line = "[" + a.severity + "] " + a.name + " (" + a.cves +
-                         ", " + a.cls + ")";
-      r.add(line);
-      if (!a.condition.empty())
-        r.add("    when: " + a.condition);
-      if (!a.fixed.empty())
-        r.add("    fixed: " + a.fixed);
-      if (!a.refs.empty())
-        r.add("    refs: " + a.refs);
+    r.add("Platform: " + format_platforms(a.platforms) +
+          " (inferred from OUI and SDP records)");
+
+    for (const Advisory *adv : a.plausible) {
+      r.add("[" + adv->severity + "] " + adv->name + " (" + adv->cves + ", " +
+            adv->cls + ")");
+      if (!adv->condition.empty())
+        r.add("    when: " + adv->condition);
+      if (!adv->fixed.empty())
+        r.add("    fixed: " + adv->fixed);
+      if (!adv->refs.empty())
+        r.add("    refs: " + adv->refs);
     }
 
-    r.success = applicable > 0;
-    r.summary = std::to_string(applicable) + " of " +
-                std::to_string(advisories.size()) +
-                " advisory(ies) indicated by the fingerprint";
+    const int plausible = static_cast<int>(a.plausible.size());
+    const int excluded = static_cast<int>(a.excluded.size());
+    const int evaluable = static_cast<int>(advisories.size()) - a.ble_only -
+                          excluded;
 
-    if (applicable == 0)
+    r.success = true;
+    r.summary = std::to_string(plausible) + " of " +
+                std::to_string(evaluable) +
+                " platform-plausible advisory(ies) consistent with the "
+                "fingerprint (surface match only, build not verified)";
+
+    // One line per exclusion: a single semicolon-joined line was unreadable
+    // once the database passed twenty entries.
+    if (!a.excluded.empty())
+      r.add(std::to_string(excluded) +
+            " surface-compatible entry(ies) excluded as another platform");
+    for (const Advisory *adv : a.excluded)
+      r.add("excluded: " + adv->name + " (" + adv->cves + ", " + adv->platform +
+            ")");
+
+    r.conclude(Verdict::Inconclusive,
+               plausible > 0
+                   ? std::to_string(plausible) +
+                         " advisory(ies) match the exposed surface, but the "
+                         "peer build was not verified"
+                   : "no database entry matched; the database is not "
+                     "exhaustive, so this is not a clean bill of health");
+
+    if (a.ble_only > 0)
+      r.add(std::to_string(a.ble_only) +
+            " BLE-only advisory(ies) not evaluable from a BR/EDR fingerprint");
+
+    if (plausible > 0) {
+      r.add("Match severity: " + std::to_string(a.high) + " high/critical, " +
+            std::to_string(a.medium) + " medium, " + std::to_string(a.low) +
+            " low");
+      r.add("Database: " + std::to_string(advisories.size()) + " entries, " +
+            std::to_string(advisories.size() - a.ble_only) +
+            " evaluable over BR/EDR");
+    }
+
+    if (plausible == 0)
       r.add("No entry in the database matches this fingerprint; that is not a "
             "clean bill of health, only an absence of matching rules");
     else
