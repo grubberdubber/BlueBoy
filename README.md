@@ -14,7 +14,7 @@
   <img alt="Platform: Linux" src="https://img.shields.io/badge/Platform-Linux-1F6FEB.svg?style=flat-square&logo=linux&logoColor=white">
   <img alt="Modules: 30" src="https://img.shields.io/badge/Modules-30-0EA5E9.svg?style=flat-square">
   <img alt="Advisories: 21" src="https://img.shields.io/badge/Advisories-21-22D3EE.svg?style=flat-square">
-  <img alt="Tests: 118" src="https://img.shields.io/badge/Tests-118-2DD4BF.svg?style=flat-square">
+  <img alt="Tests: 121" src="https://img.shields.io/badge/Tests-121-2DD4BF.svg?style=flat-square">
   <img alt="Offensive pack: lab gated" src="https://img.shields.io/badge/Offensive_pack-lab_gated-critical.svg?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-3B82F6.svg?style=flat-square&logo=opensourceinitiative&logoColor=white"></a>
   <a href="https://github.com/grubberdubber/BlueBoy/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/grubberdubber/BlueBoy.svg?style=flat-square&color=0EA5E9&logo=github"></a>
@@ -38,7 +38,7 @@
 ```bash
 git clone https://github.com/grubberdubber/BlueBoy.git && cd BlueBoy
 make                 # configure + build (Release, out of tree)
-make test            # 118 unit checks, no adapter needed
+make test            # 121 unit checks, no adapter needed
 ./build/blueboy -l   # every module, with impact statements and options
 ```
 
@@ -50,6 +50,17 @@ sudo setcap cap_net_raw,cap_net_admin+eip ./build/blueboy
 
 > Re-apply `setcap` after every rebuild: linking replaces the binary and drops
 > the file capabilities.
+
+### Debian and Kali
+
+The tree ships a `debian/` directory, so the distribution package is built with
+the standard toolchain:
+
+```bash
+sudo apt build-dep .        # debhelper, cmake, libbluetooth-dev, libsystemd-dev
+dpkg-buildpackage -b -us -uc
+sudo apt install ../blueboy_3.0.0-1_*.deb
+```
 
 First run prints the risk disclosure and stores acceptance in
 `~/.config/blueboy/.accepted` (`0600`), so later runs need no flag.
@@ -418,7 +429,7 @@ make test
 # or: ctest --test-dir build --output-on-failure
 ```
 
-118 checks covering config parsing, allowlist glob matching, lab-gate decisions,
+121 checks covering config parsing, allowlist glob matching, lab-gate decisions,
 containment classification, socket-error attribution, OUI parsing, bond-store
 parsing, advisory loading and matching, platform filtering, console wrapping,
 JSON escaping and report writing. The suite needs no adapter, no root and no

@@ -1,0 +1,34 @@
+Source: blueboy
+Section: net
+Priority: optional
+Maintainer: grubberdubber <209656717+grubberdubber@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               libbluetooth-dev,
+               libsystemd-dev,
+               pkg-config
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/grubberdubber/BlueBoy
+Vcs-Git: https://github.com/grubberdubber/BlueBoy.git
+Vcs-Browser: https://github.com/grubberdubber/BlueBoy
+
+Package: blueboy
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, bluez
+Suggests: obexftp
+Description: Bluetooth security assessment framework
+ BlueBoy performs Bluetooth security assessments end to end: BR/EDR and BLE
+ discovery, SDP, L2CAP PSM and RFCOMM enumeration, per-profile exposure
+ rating, local BlueZ privilege and policy audits, bond-store inventory and a
+ Faraday-cage containment check.
+ .
+ It also matches a live fingerprint against a local database of 21 Bluetooth
+ CVEs, and ships a bounded offensive pack (availability tests, RFCOMM/AT,
+ OBEX, PIN recovery orchestration, HID payload staging and exposure
+ indicators) that is gated behind an explicit --lab flag with hard-coded rate,
+ payload and duration ceilings.
+ .
+ Every module returns a verdict (VULNERABLE, NOT VULNERABLE, INCONCLUSIVE or
+ N/A) with its evidence, writes JSON and Markdown reports, and appends to an
+ audit log. The tool is meant for authorised testing only.

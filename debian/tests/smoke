@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+blueboy --version
+blueboy -l | grep -q 'advisory_scan'
+blueboy -l | grep -q 'rf_containment'

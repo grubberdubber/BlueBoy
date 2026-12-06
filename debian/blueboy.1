@@ -1,0 +1,119 @@
+.TH BLUEBOY 1 "2026-12-06" "blueboy 3.0.0" "User Commands"
+.SH NAME
+blueboy \- Bluetooth security assessment framework
+.SH SYNOPSIS
+.B blueboy
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B blueboy
+assesses Bluetooth devices you own or are authorised to test. It performs
+BR/EDR and BLE discovery, SDP, L2CAP PSM and RFCOMM enumeration, per-profile
+exposure rating, local BlueZ privilege and policy audits, bond-store inventory,
+a Faraday-cage containment check, and CVE applicability against a local
+advisory database.
+.PP
+Each module reports a verdict \- VULNERABLE, NOT VULNERABLE, INCONCLUSIVE or
+N/A \- together with the evidence behind it, and writes JSON and Markdown
+reports plus an append-only audit log.
+.PP
+Modules that can disrupt or alter a peer are marked offensive and run only with
+.B \-\-lab
+after printing their impact. Rate, payload, duration, connection and cycle
+ceilings are compiled in; a configuration file can lower them but never raise
+them.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show usage and exit.
+.TP
+.B \-l, \-\-list\-modules
+List every module with its category, requirements and options.
+.TP
+.B \-m, \-\-module \fINAME\fR
+Run one module.
+.TP
+.B \-t, \-\-target \fIBD_ADDR\fR
+Target address for modules that need a peer.
+.TP
+.B \-i, \-\-interface \fIHCI\fR
+Adapter to use, for example hci0.
+.TP
+.B \-o, \-\-output \fIDIR\fR
+Directory for JSON and Markdown reports.
+.TP
+.B \-L, \-\-targets \fIFILE\fR
+Run the selected module against every address listed in the file.
+.TP
+.B \-\-category \fINAME\fR
+Run every module in a category.
+.TP
+.B \-\-lab
+Enable the offensive module pack.
+.TP
+.B \-\-dry\-run
+Print what would run, including impact, without touching the radio.
+.TP
+.B \-\-check\-config
+Validate configuration, allowlist, advisory database and D\-Bus access.
+.TP
+.B \-\-scope\-check \fIBD_ADDR\fR
+Report whether an address is inside the allowlist, without radio access.
+.TP
+.B \-O, \-\-option \fIKEY=VALUE\fR
+Pass a module-specific option, for example
+.IR limit=16 .
+.TP
+.B \-\-color, \-\-no\-color
+Force or disable ANSI colour on the console. Reports always stay plain text.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Usage or configuration error.
+.TP
+.B 2
+A module failed.
+.TP
+.B 3
+Target outside the enforced allowlist.
+.TP
+.B 4
+Consent to the risk disclosure is required.
+.TP
+.B 5
+Offensive module requested without \-\-lab.
+.SH FILES
+.TP
+.I ~/.config/blueboy/.accepted
+Consent token created on first run.
+.TP
+.I ~/.config/blueboy/audit.log
+Append-only audit trail of module runs and consent events.
+.TP
+.I /usr/share/blueboy/default.conf
+Default configuration; a local
+.I config/default.conf
+takes precedence.
+.TP
+.I /usr/share/blueboy/advisories.conf
+Local advisory database read at runtime.
+.SH EXAMPLES
+.TP
+.B blueboy \-m sdp_enum \-t AA:BB:CC:DD:EE:FF
+Enumerate the SDP records of one device.
+.TP
+.B blueboy \-m advisory_sweep \-O limit=16
+Discover every device in range and match each fingerprint against the advisory
+database.
+.TP
+.B blueboy \-\-category hardening
+Review local adapter, BlueZ policy and bond-store posture.
+.SH LEGAL
+This tool is published for security research and authorised testing. Use it
+only against devices you own or for which you hold prior written
+authorisation. The authors accept no liability for misuse or damage.
+.SH SEE ALSO
+.BR bluetoothctl (1),
+.BR hciconfig (8)
