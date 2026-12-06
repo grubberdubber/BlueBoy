@@ -1,7 +1,7 @@
 Source: blueboy
 Section: net
 Priority: optional
-Maintainer: grubberdubber <209656717+grubberdubber@users.noreply.github.com>
+Maintainer: grubberdubber <elgalacticoyt@gmail.com>
 Build-Depends: debhelper-compat (= 13),
                cmake,
                libbluetooth-dev,
